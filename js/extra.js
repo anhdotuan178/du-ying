@@ -44,3 +44,23 @@ export function toIcs(entries, stamp = new Date()) {
   for (const e of entries) L.push('BEGIN:VEVENT', `UID:${e.id}@du-ying`, `DTSTAMP:${z}`, `DTSTART${dt(e.start)}`, `DTEND${dt(e.end)}`, `SUMMARY:${esc(e.summary)}`, ...(e.location ? [`LOCATION:${esc(e.location)}`] : []), ...(e.description ? [`DESCRIPTION:${esc(e.description)}`] : []), ...(e.recurrence || []), ...e.reminders.overrides.flatMap(r => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Du Ying', `TRIGGER:-PT${r.minutes}M`, 'END:VALARM']), 'END:VEVENT');
   return [...L, 'END:VCALENDAR'].map(foldLine).join('\r\n') + '\r\n';
 }
+/** Chữ trên màn hình → lời để đọc. */
+export const spoken = s => String(s).normalize('NFC').replace(/https?:\S+/g, '').replace(/[\p{Extended_Pictographic}\uFE0F•“”"*_#]/gu, ' ').replace(/\s*\(\d+\)/g, '')
+  .replace(/(\d)\s*[–-]\s*(\d+)\s*°C/g, '$1 đến $2 độ').replace(/\s*°C/g, ' độ').replace(/(\d)\.(\d{3})(?!\d)/g, '$1$2').replace(/(\d)\s*%/g, '$1 phần trăm')
+  .replace(/\b0?(\d{1,2}):(\d{2})\b/g, (_, a, b) => `${a} giờ${b === '00' ? '' : ' ' + +b}`)
+  .replace(/\b0?(\d{1,2})\/0?(\d{1,2})\/(\d{4})\b/g, '$1 tháng $2 năm $3').replace(/\b0?(\d{1,2})\/0?(\d{1,2})\b/g, '$1 tháng $2').replace(/(\d)–(\d)/g, '$1 đến $2')
+  .split(/\n+/).map(x => x.trim()).filter(Boolean).map(x => (/[.!?,;:…]$/.test(x) ? x : x + '.')).join(' ').replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim();
+const YES = new Set('co u uh um vang da duoc ok oke dong y luu dung chuan phai xoa di nhe a roi em ban het ca tat giup dum toi can chuoi day chu'.split(' ')), NO = /^(khong|thoi|bo|huy|khoan|chua)\b/;
+/** Trả lời có/không bằng lời: true, false, hoặc null nếu là câu khác. */
+export function yesNo(t) {
+  const w = fold(t).replace(/[.,!?]/g, ' ').trim().split(/\s+/); if (!w[0] || w.length > 7) return null;
+  if (/^đừng/i.test(t.normalize('NFC').trim()) || NO.test(w.join(' ')) && w.length <= 5) return false;
+  return w.every(x => YES.has(x)) ? true : null;
+}
+/** "số hai", "cái đầu tiên", "3" → vị trí từ 0; không rõ thì -1. */
+export function pickNo(t, n) {
+  const f = fold(t); if (/\b(dau|dau tien|nhat|mot|1)\b/.test(f)) return 0; if (/\bcuoi\b/.test(f)) return n - 1;
+  const i = [/\b(hai|nhi|2)\b/, /\b(ba|3)\b/, /\b(bon|tu|4)\b/, /\b(nam|5)\b/, /\b(sau|6)\b/].findIndex(r => r.test(f)); return i >= 0 && i + 1 < n ? i + 1 : -1;
+}
+/** Micrô nghe nhầm tiếng loa: phần lớn từ nghe được nằm trong câu app vừa đọc. */
+export function isEcho(heard, said) { const a = fold(heard).match(/[a-z0-9]+/g) || [], b = new Set(fold(said).match(/[a-z0-9]+/g) || []); return a.length >= 3 && a.filter(x => b.has(x)).length / a.length > 0.85; }

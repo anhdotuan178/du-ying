@@ -228,7 +228,7 @@ export function parse(input, now = new Date()) {
 
   // Thêm mục mới
   const kind0 = kindOf(text), x = extract(text, now);
-  if (/\?$/.test(text) && !command) return { type: 'unknown', text };
+  if ((/\?$/.test(text) || /^(tu van|goi y|giai thich|ke|phan tich|so sanh|dich|tai sao|vi sao|lam sao|lam the nao|nen)\b/.test(f)) && !command) return { type: 'unknown', text };
   if ((!kind0 || /^(viet|soan|lam) /.test(f)) && !x.date) return { type: 'unknown', text };
   const kind = kind0 || (x.time ? 'event' : 'task');
   const it = { kind, title: cleanTitle(x.rest), date: x.date, time: x.time, repeat: x.repeat };

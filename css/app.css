@@ -65,7 +65,7 @@ svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .tools{margin-top:2px}.acts{display:flex;flex-wrap:wrap;gap:0 14px;margin-top:6px}.acts button{min-height:36px;font-size:13px;font-weight:600;color:var(--mute)}
 .seg{display:flex;background:var(--soft);border-radius:12px;padding:3px;margin-bottom:12px}.seg button{flex:1;min-height:40px;border-radius:10px;font-weight:600}.seg [aria-pressed]{background:var(--card);box-shadow:var(--shadow)}
 .hide :is(.t,.msg,.card>p,.prop,.late){filter:blur(7px)}.hide .it:active .t{filter:none}
-dialog.talk{height:100dvh;max-height:none;border-radius:0}.talk-a{min-height:26dvh;font-size:20px;line-height:1.5;margin-top:20px;white-space:pre-line}.orb{display:grid;place-items:center;width:168px;height:168px;border-radius:50%;background:var(--jade);color:var(--jade-ink);font-weight:700;margin:32px auto 24px;padding:20px;box-shadow:0 0 0 calc(12px + var(--lv,0)*34px) var(--soft);transition:box-shadow .08s}
+dialog.talk{height:100dvh;max-height:none;border-radius:0}.talk-a{height:42dvh;padding-right:10px;overflow-y:auto;font-size:18px;line-height:1.5;margin-top:12px;white-space:pre-line}.talk-a p{margin-bottom:10px}.talk-a .me{color:var(--mute);text-align:right;padding-left:20%}.orb{display:grid;place-items:center;width:148px;height:148px;text-align:center;font-size:15px;border-radius:50%;background:var(--jade);color:var(--jade-ink);font-weight:700;margin:44px auto 30px;padding:20px;box-shadow:0 0 0 calc(12px + var(--lv,0)*34px) var(--soft);transition:box-shadow .08s}
 #tabs{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center;padding-bottom:env(safe-area-inset-bottom);z-index:5}
 #tabs button{flex:1;max-width:112px;min-height:62px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:12px;font-weight:600;color:var(--mute)}#tabs [aria-current]{color:var(--jade)}
 /* biểu mẫu */
@@ -80,3 +80,5 @@ code{background:var(--soft);padding:1px 6px;border-radius:5px;font-size:14px}
 #toast.up{bottom:auto;top:calc(64px + env(safe-area-inset-top))}
 #toast div{background:var(--ink);color:var(--bg);padding:11px 16px;border-radius:12px;font-weight:600;font-size:14px;pointer-events:auto;max-width:528px}#toast button{color:inherit;text-decoration:underline;margin-left:12px;font-weight:700}
 @media(prefers-reduced-motion:no-preference){dialog[open]{animation:up .2s ease-out}@keyframes up{from{transform:translateY(40px);opacity:0}}}
+
+.orb[data-st=hear]{background:var(--red);color:#fff}.orb[data-st=think]{opacity:.6}details summary{cursor:pointer;font-weight:600;min-height:40px;display:flex;align-items:center}

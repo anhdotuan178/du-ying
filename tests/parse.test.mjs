@@ -52,4 +52,6 @@ ask('Dời họp phòng sang 10 giờ', { type: 'move', q: 'hop phong', date: nu
 ask('Dời lịch đi Hải Phòng sang ngày 29', { type: 'move', q: 'di hai phong', date: '2026-12-29', time: null });
 ask('hoàn tác', { type: 'undo' });
 ask('Viết giúp tôi một bài thơ', { type: 'unknown' });
+ask('Tư vấn giúp tôi chuẩn bị chuyến công tác', { type: 'unknown' });
+ask('Gợi ý cách sắp xếp họp ngày mai', { type: 'unknown' });
 ask('Giá vàng hôm nay?', { type: 'unknown' });

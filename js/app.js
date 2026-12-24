@@ -4,8 +4,8 @@ import { yearName, dayName, lunarMonthName } from './lunar.js';
 import { readFile, rowsToItems } from './excel.js';
 import { call, makeCode, readCode, checkUrl, pushAll, toEntries } from './sync.js';
 import { ask as gemini, transcribe, imagePart } from './ai.js';
-import { canRecord, wake, record, speak, prime, hush } from './voice.js';
-import { mask, timeClash, planSlots, toIcs } from './extra.js';
+import { canRecord, wake, record, openMic, speak, speaking, hush, citVoices, checkCit, GEMINI_VOICES } from './voice.js';
+import { mask, timeClash, planSlots, toIcs, yesNo, pickNo, isEcho } from './extra.js';
 import { VERSION, CHANGES } from './version.js';
 import { sky, findPlace, forecast } from './weather.js';
 
@@ -14,7 +14,7 @@ const $ = s => document.querySelector(s), today = () => iso(new Date());
 const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const load = (k, d) => { try { return { ...d, ...JSON.parse(localStorage.getItem(k) || '{}') }; } catch { return d; } };
 const D = load('dy', { items: [], trash: [], chat: [], set: {}, fired: {}, reports: [], seenVer: '' });
-D.set = { call: 'bạn', key: '', conn: null, usageToken: '', skip: [], cals: [], mailCfg: null, place: { name: 'Hà Nội', lat: 21.0285, lon: 105.8542 }, remindEvent: 30, remindTask: 0, speak: false, theme: '', hide: false, diag: true, ...D.set };
+D.set = { call: 'bạn', key: '', conn: null, usageToken: '', skip: [], cals: [], mailCfg: null, place: { name: 'Hà Nội', lat: 21.0285, lon: 105.8542 }, remindEvent: 30, remindTask: 0, speak: true, vsrc: 'auto', citUrl: '', citKey: '', citVoice: 'Hải Đăng', citList: [], gemVoice: 'Aoede', barge: true, theme: '', hide: false, diag: true, ...D.set };
 const C = load('dy.cache', { g: {}, mail: null, w: null });
 const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
 const save = () => { if (!put('dy', D)) toast('Bộ nhớ máy đã đầy, chưa lưu được. Hãy sao lưu và xóa bớt mục cũ.'); };
@@ -202,7 +202,11 @@ function render(keep) {
 function go(t) { tab = t; render(); if (t !== 'chat') scrollTo(0, 0); if (t === 'cal') loadMonth(mon).then(quiet, e => toast(e.message)); }
 
 // ---------- Trợ lý ----------
-const reply = (text, x = {}) => { D.chat.push({ text, ...x }); if (D.chat.length > 80) D.chat.splice(0, D.chat.length - 80); save(); if (tab === 'chat') render(); if (D.set.speak && !talking) speak(text); };
+const reply = (text, x = {}) => { D.chat.push({ text, ...x }); if (D.chat.length > 80) D.chat.splice(0, D.chat.length - 80); save(); if (tab === 'chat') render(); if (D.set.speak && !talking) aloud(text); };
+const failed = {}, SRC = { cit: 'CIT Voice', gemini: 'giọng Gemini' };
+const voiceOpt = () => ({ src: D.set.vsrc, key: D.set.key, citUrl: D.set.citUrl || (IOS || /Android/.test(navigator.userAgent) ? '' : 'http://127.0.0.1:8001'), citKey: D.set.citKey, citVoice: D.set.citVoice, gemVoice: D.set.gemVoice,
+  onFail: (src, e) => { console.warn('giọng', src, e); if (!failed[src] && D.set.vsrc === src) { failed[src] = 1; toast(`Không dùng được ${SRC[src]} lúc này, tạm dùng giọng của máy.`); } } });
+const aloud = t => speak(t, voiceOpt()).catch(e => bug(e, 'speak'));
 const lines = (list, multi) => { let d = ''; return list.map(a => { const hd = multi && a.date !== d ? `\n${nice(a.date)} (âm ${lunarTxt(a.date)})\n` : ''; d = a.date; return `${hd}• ${a.time ? a.time + (a.endTime ? '–' + a.endTime : '') + ' ' : ''}${a.title}${a.place ? ', ' + a.place : ''}`; }).join('\n').trim(); };
 const matches = q => { const w = fold(q).split(/\s+/).filter(Boolean); return D.items.filter(x => !x.done && w.every(t => fold(x.title).includes(t))); };
 function saveItem(x) {
@@ -257,13 +261,16 @@ export function fromAI(a) {
   return x;
 }
 async function say(text) {
-  text = text.trim(); if (!text || busy) return ''; if (tab !== 'chat') go('chat');
+  text = text.trim(); if (!text || busy) return ''; if (!talking) hush(); if (tab !== 'chat') go('chat');
   D.chat.push({ me: 1, text }); save(); busy = true; render();
   const end = (s, x) => { busy = false; reply(s, x); return s; };
   try {
     if (/^(gop y|bao loi)\b/.test(fold(text))) { const t = text.replace(/^\S+\s+\S+[\s:,-]*/, ''); if (t) { report('góp ý', t); sync(); return end('Đã ghi góp ý. Claude trên máy tính sẽ đọc trong lần kiểm tra tới.'); } busy = false; render(); feedback(); return ''; }
     if (/^(giao ban|tom tat (hom nay|ngay))\b/.test(fold(text))) return end(await briefing());
     if (/^(tong ket|bao cao) tuan\b/.test(fold(text))) { busy = false; render(); week(); return 'Đây là tổng kết tuần.'; }
+    const yn = yesNo(text); // “ừ”, “có, lưu đi”, “không” đứng một mình thì không phải tên việc
+    if (yn === true) return end(pending ? (pending.need === 'time' ? 'Mấy giờ ạ? (hoặc nói “cả ngày”)' : 'Ngày nào ạ?') : 'Vâng. Bạn cần gì cứ nói nhé.');
+    if (yn === false) { const had = pending; pending = null; return end(had ? 'Đã bỏ qua.' : 'Vâng.'); }
     let r = parse(text);
     if (pending) { // đang chờ người dùng bổ sung ngày hoặc giờ
       const p = pending; pending = null;
@@ -288,7 +295,7 @@ async function say(text) {
     }
     if (!D.set.key) return end('Tôi chưa hiểu câu này. Thử nói rõ ngày, giờ và việc, ví dụ “thứ sáu 14h họp khách”. Câu tự do cần khóa Gemini, thêm trong Cài đặt.');
     const hist = D.chat.slice(-9).filter(m => m.me || m.ai).map(m => ({ role: m.me ? 'user' : 'model', parts: [{ text: m.text }] })); while (hist[0]?.role === 'model') hist.shift();
-    const a = await gemini(D.set.key, D.set.call, hist), props = a.items.map(fromAI).filter(x => x.title);
+    const a = await gemini(D.set.key, D.set.call, hist, !!talking), props = a.items.map(fromAI).filter(x => x.title);
     return end(a.reply || (props.length ? 'Xem lại rồi bấm Lưu nhé.' : '…'), { ai: 1, ...(props.length && { props }) });
   } catch (e) { console.error(e); bug(e, 'say'); return end(e.constructor === Error ? e.message : 'Có lỗi trong app, tôi đã ghi lại để sửa. Bạn thử nói cách khác nhé.'); }
 }
@@ -299,7 +306,7 @@ const micOff = () => { rec = null; $('#mic').classList.remove('live'); $('#mic')
 const noKey = () => { $('#say').focus(); toast('Bấm micrô trên bàn phím để nói. Muốn dùng nút này, hãy thêm khóa Gemini trong Cài đặt.'); };
 /** Nút micrô: iPhone thu tiếng rồi nhờ Gemini chép; máy khác dùng bộ nghe của trình duyệt, hỏng thì cũng thu tiếng. */
 function listen() {
-  if (rec) { rec.stop(); return; }
+  if (rec) { rec.stop(); return; } hush(); wake();
   const R = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (IOS || !R) return dictate();
   rec = new R(); rec.lang = 'vi-VN'; rec.interimResults = true; let text = '', bad = '';
@@ -310,32 +317,49 @@ function listen() {
 }
 async function dictate() {
   if (!D.set.key || !canRecord()) return noKey();
-  const r = rec = record(v => $('#mic').style.setProperty('--lv', v)); $('#mic').classList.add('live'); $('#say').placeholder = 'Đang nghe… chạm nút đỏ khi xong';
+  const r = rec = record(v => $('#mic').style.setProperty('--lv', v), 0.9, () => { $('#mic').classList.add('live'); $('#say').placeholder = 'Bạn nói đi…'; }); $('#say').placeholder = 'Đang mở micrô…';
   try { const wav = await r.done; $('#say').placeholder = 'Đang chép lời…'; const t = wav ? await transcribe(D.set.key, wav) : ''; micOff(); if (t) say(t); else toast('Không nghe thấy tiếng nói.'); } catch (e) { micOff(); bug(e, 'mic'); toast(e.message); }
 }
 /** Trò chuyện liên tục: nghe, trả lời thành tiếng, nghe tiếp. */
 async function talk() {
   if (!D.set.key || !canRecord()) { go('chat'); return noKey(); }
-  wake(); prime(); if (tab !== 'chat') go('chat');
-  const T = talking = { on: true, rec: null };
-  sheet('Trò chuyện với Du Ying', `<p class="mute">Tiếng nói được gửi cho Google Gemini để chép lời. Đừng đọc thông tin mật.</p><p id="tk1" class="talk-a" aria-live="polite"></p><button id="tk2" class="orb"><span>Đang mở…</span></button><p id="tk3" class="mute" style="text-align:center"></p><button class="btn alt" style="width:100%;margin-top:16px" data-act="close">Kết thúc</button>`, d => { d.classList.add('talk'); d.querySelector('#tk2').onclick = () => { if (T.rec) T.rec.stop(); else hush(); }; });
-  const box = (a, btn, st) => { if (!T.on) return; if (a != null) $('#tk1').textContent = a; $('#tk2 span').textContent = btn; $('#tk3').textContent = st; };
-  const voice = async t => { box(t, 'Chạm để ngắt lời', 'Du Ying đang nói'); await speak(t); };
+  hush(); wake(); if (tab !== 'chat') go('chat');
+  const T = talking = { on: true, turn: null, mic: null }; let lock; navigator.wakeLock?.request('screen').then(l => { if (T.on) lock = l; else l.release(); }, () => {});
+  sheet('Trò chuyện với Du Ying', `<p class="mute">Google Gemini chép lời bạn nói. Đừng đọc thông tin mật.</p><div id="tk1" class="talk-a" aria-live="polite"></div><button id="tk2" class="orb"><span>Đang mở…</span></button><p id="tk3" class="mute" style="text-align:center"></p><button class="btn alt" style="width:100%;margin-top:16px" data-act="close">Kết thúc</button>`, d => { d.classList.add('talk'); d.querySelector('#tk2').onclick = () => { if (T.turn) T.turn.stop(); else hush(); }; });
+  const st = (btn, s, cls = '') => { if (!T.on) return; $('#tk2 span').textContent = btn; $('#tk3').textContent = s; $('#tk2').dataset.st = cls; };
+  const line = (t, me) => { if (!T.on) return; const p = document.createElement('p'); p.className = me ? 'me' : ''; p.textContent = t; const o = $('#tk1'); o.append(p); o.scrollTop = o.scrollHeight; };
+  let barged = false, said = '', barge = D.set.barge, ask = null, silent = 0;
+  const voice = async t => { line(t); said = t; barged = false; st(barge ? 'Nói chen hoặc chạm để ngắt' : 'Chạm để ngắt lời', 'Du Ying đang nói', 'say'); if (barge) T.mic.watch(() => { barged = true; hush(); }); await aloud(t); };
   try {
-    await voice(`Tôi nghe đây, ${D.set.call}.`); let silent = 0;
+    T.mic = await openMic(v => $('#tk2')?.style.setProperty('--lv', v)); if (!T.on) return;
+    await voice(`Tôi nghe đây, ${D.set.call}.`);
     while (T.on) {
-      box(null, 'Chạm khi nói xong', 'Đang nghe…'); T.rec = record(v => $('#tk2')?.style.setProperty('--lv', v)); const wav = await T.rec.done; T.rec = null; if (!T.on) break;
-      if (!wav) { if (++silent >= 2) { await voice('Tôi dừng ở đây nhé. Cần thì gọi lại.'); break; } await voice('Tôi chưa nghe rõ, bạn nói lại nhé.'); continue; } silent = 0;
-      box('', '…', 'Đang chép lời'); const t = await transcribe(D.set.key, wav); if (!T.on) break; if (!t) continue;
-      if (/^(thoi( nhe)?|ket thuc|tam biet|dung lai|xong roi|cam on)( (em|nhe|ban|du ying))*$/.test(fold(t).replace(/[.,!?]/g, '').trim())) { await voice('Vâng, hẹn gặp lại.'); break; }
-      box(`“${t}”`, '…', 'Đang nghĩ'); const a = await say(t), last = D.chat.at(-1); if (!T.on) break;
-      if (last.picks || last.props) { await voice(`${a} Tôi mở khung chat để bạn chạm chọn.`); break; }
-      await voice(a);
+      st('Chạm khi nói xong', 'Đang nghe…', 'hear'); T.turn = T.mic.listen(barged); barged = false; const wav = await T.turn.done; T.turn = null; if (!T.on) break;
+      if (!wav) { if (++silent >= 3) { await voice('Tôi dừng ở đây nhé. Cần thì gọi lại.'); break; } continue; }
+      st('…', 'Đang nghĩ', 'think'); const t = await transcribe(D.set.key, wav); if (!T.on) break; if (!t) { silent++; continue; }
+      if (isEcho(t, said)) { barge = false; continue; } silent = 0; line(t, true);
+      if (/^(thoi( nhe)?|ket thuc|tam biet|dung lai|xong roi|cam on)( (em|nhe|ban|du ying))*$/.test(fold(t).replace(/[.,!?]/g, '').trim()) && !ask) { await voice('Vâng, hẹn gặp lại.'); break; }
+      if (ask) { // đang chờ người dùng đồng ý hoặc chọn mục
+        const q = ask, i = D.chat.indexOf(q), yn = yesNo(t); ask = null;
+        if (q.props) {
+          if (yn === true) { const n = q.props.filter(p => !p.saved).length; A.propall(i); const left = q.props.filter(p => !p.saved).length; await voice(n === left ? 'Mục này chưa có ngày nên tôi chưa lưu được. Bạn nói lại kèm ngày nhé.' : left ? `Tôi đã lưu ${n - left} mục. Còn ${left} mục thiếu ngày.` : 'Tôi lưu rồi.'); continue; }
+          if (yn === false) { await voice('Vâng, tôi không lưu.'); continue; }
+        } else if (q.picks) {
+          const k = q.picks.length === 1 ? (yn === true ? 0 : -1) : pickNo(t, q.picks.length);
+          if (k >= 0) { A.pick(`${i},${q.picks[k].id}`); await voice(D.chat.at(-1).text); continue; }
+          if (yn === false || q.picks.length === 1) { delete q.picks; save(); await voice('Vâng, tôi giữ nguyên.'); continue; }
+        }
+      }
+      const a = await say(t), last = D.chat.at(-1); if (!T.on) break;
+      if (last.props) { ask = last; await voice(`${a.replace(/Xem lại rồi bấm Lưu nhé\.?/, '')}\n${last.props.slice(0, 4).map(p => `${p.title}${p.date ? ', ' + nice(p.date).toLowerCase() : ''}${p.time ? ', ' + p.time : ''}`).join('\n')}\nTôi lưu nhé?`); }
+      else if (last.picks) { ask = last; await voice(last.picks.length === 1 ? a : `${a}\n${last.picks.map((p, i) => `Số ${i + 1}: ${p.label}`).join('\n')}`); }
+      else await voice(a || 'Xong rồi.');
     }
   } catch (e) { bug(e, 'talk'); if (T.on) toast(e.message); }
+  finally { T.mic?.close(); lock?.release().catch(() => {}); }
   const mine = T.on; T.on = false; if (talking === T) talking = null; if (mine) close();
 }
-$('#sheet').addEventListener('close', () => { $('#sheet').classList.remove('talk'); if (talking) { talking.on = false; talking.rec?.cancel(); talking = null; hush(); } });
+$('#sheet').addEventListener('close', () => { $('#sheet').classList.remove('talk'); if (talking) { talking.on = false; talking.turn?.cancel(); talking = null; hush(); } });
 
 // ---------- Giao ban, tổng kết, xếp giờ, dán tin, chụp ảnh ----------
 const oddTimes = l => l.filter(a => a.kind === 'event').map(a => [a, timeClash(a.title, a.time)]).filter(x => x[1]);
@@ -372,7 +396,7 @@ function dump() {
   sheet('Dán tin, xả việc', `<p class="mute">Dán tin nhắn Zalo, hoặc viết, đọc một mạch mọi việc trong đầu. Gemini tách thành từng mục để bạn duyệt. Đừng dán thông tin mật.</p><label style="margin-top:10px">Nội dung<textarea id="du" rows="8" placeholder="Ví dụ: mai 9h họp chị Lan, thứ sáu nộp báo cáo, nhớ mua quà sinh nhật Minh 15/8"></textarea></label><div class="row"><button class="btn grow" id="dg">Tách thành việc và lịch</button><button class="btn alt" id="dm">Đọc</button></div><p class="mute" id="ds" role="status" style="margin-top:8px"></p>`, d => {
     let r = null; const tx = d.querySelector('#du'), st = d.querySelector('#ds'), mb = d.querySelector('#dm');
     d.querySelector('#dg').onclick = () => { const t = tx.value.trim(); if (t) sort([{ text: `${SORT}\n\n<noi_dung>\n${t.slice(0, 12000)}\n</noi_dung>` }], t.length > 200 ? t.slice(0, 200) + '…' : t); };
-    mb.onclick = async () => { if (r) return r.stop(); if (!D.set.key || !canRecord()) { tx.focus(); st.textContent = 'Bấm micrô trên bàn phím để đọc.'; return; } r = record(); mb.textContent = 'Xong'; st.textContent = 'Đang nghe…'; d.addEventListener('close', () => r?.cancel(), { once: true }); try { const w = await r.done; st.textContent = 'Đang chép lời…'; const t = w ? await transcribe(D.set.key, w) : ''; tx.value = [tx.value.trim(), t].filter(Boolean).join('. '); st.textContent = t ? 'Bấm Đọc để nói tiếp.' : 'Không nghe thấy tiếng nói.'; } catch (e) { bug(e, 'dump'); st.textContent = e.message; } r = null; mb.textContent = 'Đọc'; };
+    mb.onclick = async () => { if (r) return r.stop(); if (!D.set.key || !canRecord()) { tx.focus(); st.textContent = 'Bấm micrô trên bàn phím để đọc.'; return; } r = record(undefined, 2); mb.textContent = 'Xong'; st.textContent = 'Đang nghe…'; d.addEventListener('close', () => r?.cancel(), { once: true }); try { const w = await r.done; st.textContent = 'Đang chép lời…'; const t = w ? await transcribe(D.set.key, w) : ''; tx.value = [tx.value.trim(), t].filter(Boolean).join('. '); st.textContent = t ? 'Bấm Đọc để nói tiếp.' : 'Không nghe thấy tiếng nói.'; } catch (e) { bug(e, 'dump'); st.textContent = e.message; } r = null; mb.textContent = 'Đọc'; };
   });
 }
 function photo() {
@@ -459,7 +483,14 @@ function claudeSheet() {
 // ---------- Cài đặt ----------
 function settings(at) {
   const s = D.set, m = s.mailCfg;
-  sheet('Cài đặt', `<section class="card"><label>Du Ying gọi bạn là<input data-set="call" value="${h(s.call)}" maxlength="30"></label><label class="ck"><input type="checkbox" data-set="speak" ${s.speak ? 'checked' : ''}>Đọc to câu trả lời</label><label style="margin-top:8px">Giao diện<select data-set="theme">${opt({ '': 'Theo máy', light: 'Sáng', dark: 'Tối' }, s.theme)}</select></label></section>
+  sheet('Cài đặt', `<section class="card"><label>Du Ying gọi bạn là<input data-set="call" value="${h(s.call)}" maxlength="30"></label><label>Giao diện<select data-set="theme">${opt({ '': 'Theo máy', light: 'Sáng', dark: 'Tối' }, s.theme)}</select></label></section>
+  <section class="card" id="s-voice"><h2>Giọng nói</h2><label class="ck" style="margin-top:6px"><input type="checkbox" data-set="speak" ${s.speak ? 'checked' : ''}>Đọc to mọi câu trả lời</label><label class="ck"><input type="checkbox" data-set="barge" ${s.barge ? 'checked' : ''}>Cho nói chen để ngắt lời khi trò chuyện</label>
+  <label style="margin-top:8px">Nguồn giọng<select data-set="vsrc">${opt({ auto: 'Tự chọn: CIT, rồi Gemini, rồi giọng máy', cit: 'CIT Voice trên máy tính của bạn', gemini: 'Gemini (đám mây)', device: 'Giọng có sẵn của máy' }, s.vsrc)}</select></label>
+  <label>Giọng CIT<select data-set="citVoice">${opt(Object.fromEntries((s.citList.length ? s.citList : [{ id: s.citVoice, label: s.citVoice }]).map(v => [v.id, v.label])), s.citVoice)}</select></label>
+  <label>Giọng Gemini<select data-set="gemVoice">${opt(GEMINI_VOICES, s.gemVoice)}</select></label>
+  <div class="row"><button class="btn sm" data-act="vtest">Nghe thử</button><button class="btn sm alt" data-act="citget">Lấy danh sách giọng CIT</button></div><p id="ve" class="mute" role="status" style="margin-top:8px"></p>
+  <details style="margin-top:8px"><summary>Dùng CIT Voice từ điện thoại</summary><p class="mute" style="margin:8px 0">Máy tính phải bật và mở CIT Voice Studio. Điện thoại gọi về qua Tailscale, một mạng riêng miễn phí.</p><ol class="steps"><li>Trong CIT Voice Studio: <b>Cài đặt</b>, bật <b>Cho máy khác truy cập API</b>, khởi động lại, chép <b>khóa API</b>.</li><li>Cài Tailscale trên máy tính và điện thoại, đăng nhập cùng một tài khoản.</li><li>Trên máy tính, mở PowerShell và chạy <code>tailscale serve --bg 8001</code>. Lệnh in ra địa chỉ dạng <code>https://….ts.net</code>.</li><li>Dán địa chỉ và khóa vào đây, trên điện thoại.</li></ol><label>Địa chỉ CIT<input id="cu" value="${h(s.citUrl)}" placeholder="https://ten-may.xxxx.ts.net" autocomplete="off" autocapitalize="off" spellcheck="false"></label><label>Khóa API của CIT<input id="ck" type="password" value="${h(s.citKey)}" autocomplete="off"></label><button class="btn sm" data-act="citsave">Kiểm tra và lưu</button></details>
+  <p class="mute" style="margin-top:8px">Giọng CIT: lời đọc chỉ đi tới máy tính của bạn. Giọng Gemini: câu trả lời, gồm tên lịch và việc, được gửi cho Google để đọc.</p></section>
   <section class="card" id="s-google"><h2>Google: lịch, email, nhắc khi app đóng</h2>${s.conn ? `<p style="margin:6px 0 10px">Đã kết nối. Lịch và việc được chép sang lịch “Du Ying”.</p><div class="row"><button class="btn sm" data-act="copyphone">Chép mã kết nối</button><button class="btn sm alt" data-act="cals">Chọn lịch</button><button class="btn sm bad" data-act="disc">Ngắt</button></div><p class="mute" style="margin-top:8px">Dùng mã kết nối để nối điện thoại. Giữ kín như mật khẩu: ai có mã thì đọc được lịch và email của bạn.</p>`
     : `<p class="mute" style="margin:4px 0 10px">Lần đầu thì làm trên máy tính, khoảng 5 phút. Đã làm rồi thì chỉ cần dán mã kết nối.</p><label>Mã kết nối<input id="code" placeholder="DUYING.…" autocomplete="off" autocapitalize="off" spellcheck="false"></label><div class="row"><button class="btn sm" data-act="usecode">Kết nối</button><button class="btn sm alt" data-act="setup">Cài lần đầu</button></div>`}<p class="err" id="ge" role="alert"></p></section>
   ${m ? `<section class="card"><h2>Email gấp</h2><label class="ck"><input type="checkbox" id="m-al" ${m.alert ? 'checked' : ''}>Báo lên điện thoại khi có thư gấp</label><label>Người gửi luôn coi là gấp (mỗi dòng một email hoặc tên)<textarea id="m-se">${h(m.senders.join('\n'))}</textarea></label><label>Từ khóa gấp (cách nhau bằng dấu phẩy)<input id="m-kw" value="${h(m.keywords.join(', '))}"></label><div class="two"><label>Yên tĩnh từ (giờ)<input id="m-q1" type="number" min="0" max="23" value="${m.quietFrom}"></label><label>đến (giờ)<input id="m-q2" type="number" min="0" max="23" value="${m.quietTo}"></label></div><button class="btn sm" data-act="savemail">Lưu mục email</button></section>` : ''}
@@ -467,7 +498,7 @@ function settings(at) {
   <section class="card"><h2>Gemini</h2><p class="mute" style="margin:4px 0 8px">Để hiểu câu nói tự do. Lấy khóa tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Khóa chỉ lưu trên máy này. Với gói miễn phí, Google có thể dùng nội dung bạn gửi để cải thiện sản phẩm.</p><label>Khóa API<input id="key" type="password" value="${h(s.key)}" autocomplete="off"></label><button class="btn sm" data-act="savekey">Kiểm tra và lưu</button><p id="ke" class="mute" role="status"></p></section>
   <section class="card"><h2>Dữ liệu</h2><p class="mute" style="margin:4px 0 10px">Dữ liệu nằm trên máy này. Hãy sao lưu trước khi đổi máy hay xóa app. File sao lưu không chứa khóa và mã kết nối.</p><div class="row"><button class="btn sm alt" data-act="import">Nhập Excel</button><button class="btn sm alt" data-act="backup">Sao lưu</button><button class="btn sm alt" data-act="restore">Khôi phục</button><button class="btn sm bad" data-act="wipe">Xóa hết</button></div><input type="file" id="rf" accept=".json" hidden></section>
   <section class="card"><h2>Góp ý, cải tiến</h2><p class="mute" style="margin:4px 0 10px">Bản ${VERSION}. Claude trên máy tính của bạn đọc góp ý và lỗi mỗi ngày để sửa.</p><label class="ck"><input type="checkbox" data-set="diag" ${s.diag ? 'checked' : ''}>Tự gửi lỗi kỹ thuật (đã che tên việc, email, số)</label><div class="row" style="margin-top:8px"><button class="btn sm" data-act="feedback">Góp ý</button><button class="btn sm alt" data-act="news">Có gì mới</button></div></section>`, d => {
-    for (const e of d.querySelectorAll('[data-set]')) e.onchange = () => { const k = e.dataset.set; D.set[k] = e.type === 'checkbox' ? e.checked : k === 'theme' ? e.value : e.tagName === 'SELECT' ? +e.value : e.value.trim() || 'bạn'; theme(); if (k.startsWith('remind')) for (const it of D.items) if (it.date && !it.remind) it.dirty = true; save(); render(true); sync(); };
+    for (const e of d.querySelectorAll('[data-set]')) e.onchange = () => { const k = e.dataset.set; D.set[k] = e.type === 'checkbox' ? e.checked : ['theme', 'vsrc', 'citVoice', 'gemVoice'].includes(k) ? e.value : e.tagName === 'SELECT' ? +e.value : e.value.trim() || 'bạn'; theme(); if (k.startsWith('remind')) for (const it of D.items) if (it.date && !it.remind) it.dirty = true; save(); render(true); sync(); };
     if (at) d.querySelector('#s-' + at)?.scrollIntoView();
   });
 }
@@ -497,8 +528,11 @@ const A = {
   news: () => sheet('Có gì mới', CHANGES.map(([v, l]) => `<section class="card"><h2>Bản ${v}</h2>${l.map(x => `<p>• ${h(x)}</p>`).join('')}</section>`).join('')),
   hide: () => { D.set.hide = !D.set.hide; save(); render(true); }, calmode: a => { calList = !!a; render(); if (a) loadMonth(nextMonth(today().slice(0, 7))).then(quiet, () => {}); },
   ics: () => { const t = today(), l = D.items.filter(x => x.date && (x.repeat !== 'none' || (x.endDate || x.date) >= t)).flatMap(x => toEntries(x, D.set, t)); if (!l.length) return toast('Chưa có lịch nào trong Du Ying để xuất.'); giveFile(new File([toIcs(l)], `du-ying-${t}.ics`, { type: 'text/calendar' })); },
+  vtest: async () => { wake(); const o = $('#ve'); if (speaking()) return hush(); o.textContent = 'Đang gọi giọng…'; const t0 = performance.now(), src = await speak(`Chào ${D.set.call}, tôi là Du Ying. Hôm nay tôi giúp gì được cho bạn?`, voiceOpt()); if (o.isConnected) o.textContent = src ? `Vừa đọc bằng ${{ cit: `CIT Voice, giọng ${D.set.citVoice}`, gemini: `Gemini, giọng ${D.set.gemVoice}`, device: 'giọng của máy' }[src]}.` : ''; },
+  citget: async (_, b) => { const o = $('#ve'), v = voiceOpt(); if (!v.citUrl) { o.textContent = 'Điện thoại cần địa chỉ CIT. Mở mục “Dùng CIT Voice từ điện thoại” ở dưới.'; return; } b.disabled = true; o.textContent = 'Đang gọi CIT Voice…'; try { D.set.citList = await citVoices(v.citUrl, v.citKey); if (!D.set.citList.some(x => x.id === D.set.citVoice)) D.set.citVoice = D.set.citList[0]?.id || ''; save(); settings('voice'); $('#ve').textContent = `Có ${D.set.citList.length} giọng CIT.`; } catch (e) { o.textContent = e.message; b.disabled = false; } },
+  citsave: async (_, b) => { const u = $('#cu').value.trim().replace(/\/+$/, ''), k = $('#ck').value.trim(), o = $('#ve'); if (u && !checkCit(u)) { o.textContent = 'Địa chỉ phải có dạng https://….ts.net, hoặc http://127.0.0.1:8001 khi dùng ngay trên máy tính.'; o.scrollIntoView({ block: 'center' }); return; } Object.assign(D.set, { citUrl: u, citKey: k }); save(); await A.citget(0, b); $('#ve')?.scrollIntoView({ block: 'center' }); },
   propall: i => { const m = D.chat[+i], ok = m.props.filter(p => !p.saved && (p.date || p.kind === 'task' || p.kind === 'note')), left = m.props.filter(p => !p.saved).length - ok.length; mutate(() => ok.forEach(p => { const { saved, ...x } = p; add(x); p.saved = 1; }), `Đã lưu ${ok.length} mục.${left ? ` Còn ${left} mục thiếu ngày, bấm Sửa.` : ''}`); },
-  mcopy: i => copy(D.chat[+i].text, 'Đã chép.'), mread: i => speak(D.chat[+i].text), mnote: i => { const t = D.chat[+i].text; mutate(() => add({ kind: 'note', title: t.split('\n')[0].slice(0, 80), note: t }), 'Đã lưu ghi chú.'); },
+  mcopy: i => copy(D.chat[+i].text, 'Đã chép.'), mread: i => { if (speaking()) hush(); else { wake(); aloud(D.chat[+i].text); } }, mnote: i => { const t = D.chat[+i].text; mutate(() => add({ kind: 'note', title: t.split('\n')[0].slice(0, 80), note: t }), 'Đã lưu ghi chú.'); },
   mbad: i => { let q = +i - 1; while (q >= 0 && !D.chat[q].me) q--; feedback('', `${q >= 0 ? `Hỏi: ${D.chat[q].text}\n` : ''}Trả lời: ${D.chat[+i].text}`.slice(0, 900)); },
   tab: go, settings, close, refresh: () => { toast('Đang cập nhật…'); refresh(true); }, setup, import: importSheet, weather: weatherSheet, claude: claudeSheet, mail: mailSheet, mailopen: mailOpen,
   goto: s => { sel = s; mon = s.slice(0, 7); go('cal'); }, day: s => { sel = s; if (s.slice(0, 7) !== mon) { mon = s.slice(0, 7); loadMonth(mon).then(quiet, () => {}); } render(true); },
@@ -522,7 +556,7 @@ const A = {
   savecals: () => { D.set.skip = [...document.querySelectorAll('#sheet input[type=checkbox]:not(:checked)')].map(e => e.value); C.g = {}; save(); close(); refresh(true); },
   savemail: async (_, b) => { b.disabled = true; try { const q = id => Math.min(23, Math.max(0, +$(id).value || 0)); D.set.mailCfg = await call(D.set.conn, 'config', { config: { alert: $('#m-al').checked, senders: $('#m-se').value.split('\n').map(x => x.trim()).filter(Boolean), keywords: $('#m-kw').value.split(',').map(x => x.trim()).filter(Boolean), quietFrom: q('#m-q1'), quietTo: q('#m-q2') } }); save(); toast('Đã lưu mục email.'); loadMail().then(quiet, () => {}); } catch (e) { toast(e.message); } b.disabled = false; },
   savekey: async (_, b) => { const k = $('#key').value.trim(), o = $('#ke'); if (!k) { D.set.key = ''; save(); o.textContent = 'Đã xóa khóa.'; return; } b.disabled = true; o.textContent = 'Đang kiểm tra…'; try { await gemini(k, D.set.call, [{ role: 'user', parts: [{ text: 'Chào' }] }]); D.set.key = k; save(); o.textContent = 'Khóa dùng được, đã lưu.'; } catch (e) { o.textContent = e.message; } b.disabled = false; },
-  backup: async () => { const { key, conn, usageToken, cals, mailCfg, skip, ...set } = D.set, f = new File([JSON.stringify({ app: 'du-ying', at: Date.now(), items: D.items, set })], `du-ying-${today()}.json`, { type: 'application/json' }); await giveFile(f); },
+  backup: async () => { const { citKey, citUrl, key, conn, usageToken, cals, mailCfg, skip, ...set } = D.set, f = new File([JSON.stringify({ app: 'du-ying', at: Date.now(), items: D.items, set })], `du-ying-${today()}.json`, { type: 'application/json' }); await giveFile(f); },
   restore: () => { const f = $('#rf'); f.onchange = async () => { try { const j = JSON.parse(await f.files[0].text()); if (j.app !== 'du-ying' || !Array.isArray(j.items)) throw 0; const l = j.items.filter(x => /^[0-9a-f]{16}$/.test(x.id) && KIND[x.kind] && typeof x.title === 'string' && !D.items.some(y => y.id === x.id)); close(); mutate(() => l.forEach(x => { D.items.push(touch(x)); }), `Đã khôi phục ${l.length} mục.`); } catch { toast('File này không phải bản sao lưu của Du Ying.'); } }; f.click(); },
   wipe: (_, b) => { b.dataset.old = 'Xóa hết'; if (!sure(b, 'Bấm lần nữa để xóa hết trên máy này')) return; localStorage.removeItem('dy'); localStorage.removeItem('dy.cache'); location.reload(); },
 };
@@ -546,7 +580,9 @@ function alarm() {
 $('#composer').innerHTML = `<div class="chips">${['Hôm nay có lịch gì', 'Tuần sau có lịch gì', 'Có email gấp không', 'Thời tiết ngày mai', 'Sắp tới sinh nhật ai', 'Claude còn bao nhiêu'].map(x => `<button data-act="say" data-arg="${x}">${x}</button>`).join('')}</div><form class="say"><input id="say" placeholder="Nhắn Du Ying…" aria-label="Nhắn Du Ying" enterkeyhint="send" autocomplete="off"><button type="button" class="btn alt" id="mic" aria-label="Nói">${ic('mic')}</button><button class="btn" aria-label="Gửi">${ic('send')}</button></form>`;
 $('#composer form').onsubmit = e => { e.preventDefault(); const i = $('#say'), t = i.value; if (busy) return; i.value = ''; say(t); };
 $('#mic').onclick = listen;
+document.addEventListener('pointerdown', () => { if (D.set.speak) wake(); }, { capture: true, passive: true });
 let last = today(); theme();
+if (/^1\.[01]\./.test(D.seenVer)) D.set.speak = true; // từ 1.2 mặc định trả lời bằng cả giọng nói
 if (D.seenVer !== VERSION) { if (D.seenVer || D.items.length || D.set.conn) setTimeout(() => toast(`Đã cập nhật bản ${VERSION}.`, { label: 'Xem', fn: A.news }), 800); D.seenVer = VERSION; save(); }
 render(); refresh(); setInterval(() => { alarm(); if (last !== today()) { last = sel = today(); mon = last.slice(0, 7); quiet(); } }, 2e4);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refresh(); checkUpdate(); } });
