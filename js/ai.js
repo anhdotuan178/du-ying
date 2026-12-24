@@ -1,6 +1,6 @@
 // Gemini: chỉ dùng khi câu nói không hiểu được trên máy, hoặc khi người dùng bấm đọc email.
 import { iso, hm, dowName, lunarOf } from './dates.js';
-const BASE = 'https://generativelanguage.googleapis.com/v1beta/models/', MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'], FAST = [...MODELS].reverse(); // bản nhẹ trả lời nhanh hơn nhiều, dùng khi nói chuyện
+const BASE = 'https://generativelanguage.googleapis.com/v1beta/models/', MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest'], FAST = [MODELS[1], MODELS[1], MODELS[0]]; // khi nói chuyện: bản nhẹ trả lời nhanh hơn nhiều, bận thì thử lại ngay
 const SCHEMA = {
   type: 'object', required: ['reply', 'items'], properties: {
     reply: { type: 'string' },
@@ -21,9 +21,9 @@ async function gen(key, body, models = MODELS) {
   for (const model of models) {
     let r;
     try {
-      r = await fetch(`${BASE}${model}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: AbortSignal.timeout(models === FAST ? 15000 : 45000),
-        body: JSON.stringify(models === FAST && model.includes('lite') ? { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingLevel: 'minimal' } } } : body) });
-    } catch { throw new Error(navigator.onLine ? 'Gemini không trả lời. Bạn thử lại sau ít phút.' : 'Máy đang mất mạng.'); }
+      r = await fetch(`${BASE}${model}:generateContent`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, signal: AbortSignal.timeout(models === FAST ? 9000 : 25000),
+        body: JSON.stringify(models === FAST && model.includes('lite') ? { ...body, generationConfig: { ...body.generationConfig, thinkingConfig: { thinkingLevel: 'low' } } } : body) });
+    } catch { last = new Error(navigator.onLine ? 'Gemini không trả lời. Bạn thử lại sau ít phút.' : 'Máy đang mất mạng.'); if (navigator.onLine) continue; throw last; }
     const j = await r.json().catch(() => ({}));
     if (r.ok) {
       const t = (j.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
@@ -44,7 +44,7 @@ export async function ask(key, call, contents, voice = false) {
 const b64 = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result.split(',')[1]); f.onerror = no; f.readAsDataURL(blob); });
 /** Chép lời một đoạn thu âm. Không có tiếng nói thì trả về chuỗi rỗng. */
 export async function transcribe(key, wav) {
-  const o = await gen(key, { contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: await b64(wav) } }, { text: 'Chép nguyên văn lời nói tiếng Việt trong đoạn thu âm vào "text". Giờ và ngày viết bằng số, ví dụ "9 giờ 30", "28/12". Không trả lời, không thêm bớt. Không nghe thấy tiếng nói thì để text rỗng.' }] }],
+  const o = await gen(key, { contents: [{ role: 'user', parts: [{ inlineData: { mimeType: 'audio/wav', data: await b64(wav) } }, { text: 'Chép nguyên văn lời nói tiếng Việt trong đoạn thu âm vào "text". Đây là lời người dùng nói với trợ lý lịch tên Du Ying, thường về: lịch họp, nhắc việc, giỗ, sinh nhật, ngày âm lịch (mùng, rằm), thời tiết, email, ghi chú, tư vấn. Chọn từ đúng dấu và hợp nghĩa cả câu. Giờ và ngày viết bằng số, ví dụ "9 giờ 30", "28/12". Không trả lời, không thêm bớt. Không nghe thấy tiếng nói thì để text rỗng.' }] }],
     generationConfig: { ...json({ type: 'object', required: ['text'], properties: { text: { type: 'string' } } }), temperature: 0 } }, FAST);
   return String(o.text || '').trim();
 }
