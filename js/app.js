@@ -1,0 +1,435 @@
+import { parse, fold, extract, cleanTitle } from './parse.js';
+import { iso, hm, pad, addDays, diffDays, parseISO, lunarOf, dowName, dmy, nice, nextLunar, occurrences, nextDue, valid } from './dates.js';
+import { yearName, dayName, lunarMonthName } from './lunar.js';
+import { readFile, rowsToItems } from './excel.js';
+import { call, makeCode, readCode, checkUrl, pushAll } from './sync.js';
+import { ask as gemini } from './ai.js';
+import { sky, findPlace, forecast } from './weather.js';
+
+// ---------- Dữ liệu ----------
+const $ = s => document.querySelector(s), today = () => iso(new Date());
+const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const load = (k, d) => { try { return { ...d, ...JSON.parse(localStorage.getItem(k) || '{}') }; } catch { return d; } };
+const D = load('dy', { items: [], trash: [], chat: [], set: {}, fired: {} });
+D.set = { call: 'bạn', key: '', conn: null, usageToken: '', skip: [], cals: [], mailCfg: null, place: { name: 'Hà Nội', lat: 21.0285, lon: 105.8542 }, remindEvent: 30, remindTask: 0, speak: false, ...D.set };
+const C = load('dy.cache', { g: {}, mail: null, w: null });
+const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const save = () => { if (!put('dy', D)) toast('Bộ nhớ máy đã đầy, chưa lưu được. Hãy sao lưu và xóa bớt mục cũ.'); };
+const saveC = () => put('dy.cache', C);
+const uid = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
+let tab = 'today', sel = today(), mon = sel.slice(0, 7), showDone = false, noteQ = '', pending = null, busy = false, syncState = '', snap = null;
+
+// ---------- Biểu tượng ----------
+const I = { today: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M9 3v4M15 3v4M9 15h2"/>', chat: '<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/>', cal: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 10h18M8 2v4M16 2v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/>', task: '<path d="M4 6l2 2 3-3M4 14l2 2 3-3M13 7h7M13 15h7"/>', note: '<path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/>',
+  gear: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/>', plus: '<path d="M12 5v14M5 12h14"/>', left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>', send: '<path d="M4 12l16-8-6 16-3-7z"/>', sync: '<path d="M20 11a8 8 0 0 0-14-5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4"/>' };
+const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const ib = (act, n, label, arg = '') => `<button class="ic" data-act="${act}" data-arg="${h(arg)}" aria-label="${label}" title="${label}">${ic(n)}</button>`;
+
+// ---------- Tiện ích ----------
+function toast(text, undoable) {
+  const d = document.createElement('div'); d.textContent = text;
+  if (undoable) { const b = document.createElement('button'); b.textContent = 'Hoàn tác'; b.onclick = () => { d.remove(); undo(); }; d.append(b); }
+  const box = $('#toast'); box.replaceChildren(d); if (box.showPopover) { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } // nổi trên cả khung đang mở
+  setTimeout(() => d.remove(), undoable ? 7000 : 4500);
+}
+const KIND = { event: 'Lịch', task: 'Việc', birthday: 'Sinh nhật', gio: 'Giỗ', note: 'Ghi chú' }, EMO = { birthday: '🎂 ', gio: '🕯️ ' };
+const REP = { none: 'Không lặp', daily: 'Hằng ngày', weekly: 'Hằng tuần', monthly: 'Hằng tháng', yearly: 'Hằng năm' };
+const lunarTxt = s => { const l = lunarOf(s); return `${l.d}/${l.m}${l.leap ? ' nhuận' : ''}`; };
+const describe = it => [it.date && nice(it.date) + (it.endDate ? ` đến ${nice(it.endDate).toLowerCase()}` : ''), it.time && it.time + (it.endTime ? '–' + it.endTime : ''), it.repeat && it.repeat !== 'none' && REP[it.repeat].toLowerCase(), it.lunar && `âm lịch ${it.lunar.m ? it.lunar.d + '/' + it.lunar.m : 'ngày ' + it.lunar.d}`, it.place].filter(Boolean).join(', ');
+
+// ---------- Sửa dữ liệu, hoàn tác ----------
+function mutate(fn, msg) {
+  snap = structuredClone(D.items); fn(); save(); render(); if (msg) toast(msg, true); sync();
+}
+const touch = (it, o = {}) => Object.assign(it, o, { dirty: true, updatedAt: Date.now() });
+const add = x => { const it = touch({ id: uid(), repeat: 'none', createdAt: Date.now(), ...x }); D.items.push(it); return it; };
+const drop = it => { D.trash.push(...(it.pushed || [])); D.items.splice(D.items.indexOf(it), 1); };
+function undo() {
+  if (!snap) { toast('Không có gì để hoàn tác.'); return false; }
+  const cur = new Map(D.items.map(x => [x.id, x])), ids = new Set(snap.map(x => x.id));
+  for (const x of D.items) if (!ids.has(x.id)) D.trash.push(...(x.pushed || []));
+  for (const o of snap) {
+    const c = cur.get(o.id);
+    if (!c || c.updatedAt !== o.updatedAt) { o.pushed = [...new Set([...(o.pushed || []), ...(c?.pushed || [])])]; touch(o); } else Object.assign(o, c);
+    D.trash = D.trash.filter(id => !(o.pushed || []).includes(id));
+  }
+  D.items.splice(0, D.items.length, ...snap); snap = null; save(); render(); toast('Đã hoàn tác.'); sync(); return true;
+}
+function finish(it) {
+  mutate(() => { if (it.repeat !== 'none') touch(it, { doneThrough: nextDue(it, today()) }); else touch(it, { done: !it.done, doneAt: it.done ? null : Date.now() }); }, it.repeat !== 'none' ? `Xong. Lần tới: ${nice(nextDue({ ...it, doneThrough: nextDue(it, today()) }, today()) || today())}` : it.done ? 'Mở lại việc.' : 'Đã xong.');
+}
+
+// ---------- Google ----------
+let again = false, syncing = false;
+async function sync() {
+  if (!D.set.conn) return; if (syncing) { again = true; return; }
+  syncing = true;
+  try {
+    do { again = false; const e = await pushAll(D.set.conn, D.items, D.trash, D.set, save); syncState = e.length ? `Có ${e.length} mục chưa lên được Google: ${e[0]}` : ''; } while (again);
+  } catch (e) { syncState = e.message; }
+  syncing = false; quiet();
+}
+async function loadMonth(ym, force) {
+  if (!D.set.conn || (!force && C.g[ym] && Date.now() - C.g[ym].at < 3e5)) return;
+  const [y, m] = ym.split('-').map(Number);
+  const r = await call(D.set.conn, 'events', { from: ym + '-01', to: iso(new Date(y, m, 0)), skip: D.set.skip });
+  const items = r.items.map(g => { const s = new Date(g.start), e = new Date(g.end); return { id: g.id, title: g.title, place: g.place, cal: g.cal, color: g.color, own: g.own, link: g.link, date: g.allDay ? g.start : iso(s), endDate: g.allDay ? addDays(g.end, -1) : iso(new Date(Math.max(s, e - 1))), time: g.allDay ? null : hm(s), endTime: g.allDay ? null : hm(e) }; });
+  C.g[ym] = { at: Date.now(), items };
+  const keep = Object.keys(C.g).sort().slice(-14); for (const k in C.g) if (!keep.includes(k)) delete C.g[k];
+  saveC(); if (r.errors.length) syncState = 'Không đọc được lịch: ' + r.errors[0];
+}
+async function loadMail(force = true) { if (!D.set.conn || (!force && C.mail && Date.now() - C.mail.at < 12e4)) return; C.mail = { ...(await call(D.set.conn, 'mail')), at: Date.now() }; saveC(); }
+async function loadWeather(force) { if (!force && C.w && C.w.place === D.set.place.name && Date.now() - C.w.at < 18e5) return; C.w = await forecast(D.set.place); saveC(); }
+const nextMonth = ym => iso(new Date(+ym.slice(0, 4), +ym.slice(5), 1)).slice(0, 7);
+async function refresh(force) {
+  const ym = today().slice(0, 7);
+  const r = await Promise.allSettled([loadWeather(force), loadMail(!!force), loadMonth(ym, force).then(() => loadMonth(nextMonth(ym), force)), sync()]);
+  const bad = r.slice(1).find(x => x.status === 'rejected'); if (bad) syncState = bad.reason.message;
+  quiet(); if (force) toast(bad ? bad.reason.message : 'Đã cập nhật.');
+}
+/** Vẽ lại sau việc chạy ngầm, trừ khi người dùng đang gõ. */
+function quiet() { if (!$('#view').contains(document.activeElement) || !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) render(true); }
+
+// ---------- Gộp lịch ----------
+function agenda(from, to) {
+  const out = [];
+  for (const it of D.items) {
+    if (it.kind === 'note' || !it.date || (it.done && it.repeat === 'none')) continue;
+    for (const s of occurrences(it, from, to)) {
+      if (it.kind === 'task' && it.doneThrough && s <= it.doneThrough) continue;
+      const n = it.endDate ? diffDays(it.date, it.endDate) : 0;
+      for (let i = 0; i <= n; i++) { const d = addDays(s, i); if (d >= from && d <= to) out.push({ date: d, time: i ? null : it.time, endTime: it.endTime, title: (EMO[it.kind] || '') + it.title, kind: it.kind, place: it.place, it, age: it.year && it.kind === 'birthday' ? +s.slice(0, 4) - it.year : null }); }
+    }
+  }
+  const seen = new Set();
+  for (const ym in C.g) for (const g of C.g[ym].items) {
+    const k = g.id + g.date + g.time; if (seen.has(k) || g.date > to || g.endDate < from || D.set.skip.length && D.set.cals.some(c => c.name === g.cal && D.set.skip.includes(c.id))) continue; seen.add(k);
+    if (g.own && (g.title.startsWith('✉️') || g.id.startsWith('duv'))) { if (g.title.startsWith('✉️') || D.items.some(x => g.id.startsWith('duv' + x.id)) || D.trash.includes(g.id)) continue; }
+    for (let d = g.date < from ? from : g.date; d <= g.endDate && d <= to; d = addDays(d, 1)) out.push({ date: d, time: d === g.date ? g.time : null, endTime: g.endTime, title: g.title, kind: 'event', place: g.place, g });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '') || a.title.localeCompare(b.title, 'vi'));
+}
+const overdue = () => D.items.filter(x => x.kind === 'task' && !x.done && x.date && nextDue(x, today()) < today()).sort((a, b) => a.date.localeCompare(b.date));
+const clash = it => (it.time && it.kind === 'event' ? agenda(it.date, it.date).filter(a => a.time && a.kind === 'event' && a.it?.id !== it.id && a.time < (it.endTime || plusHour(it.time)) && (a.endTime || plusHour(a.time)) > it.time) : []);
+const plusHour = t => `${pad(Math.min(23, +t.slice(0, 2) + 1))}${t.slice(2)}`;
+
+// ---------- Màn hình ----------
+const row = a => `<button class="it" data-act="${a.g ? 'gopen' : 'edit'}" data-arg="${h(a.g ? a.g.id + '|' + a.g.date : a.it.id)}"><span class="when">${a.time || (a.kind === 'task' ? 'Việc' : 'Cả ngày')}</span><span class="bar" style="${a.g && /^#[\da-f]{6}$/i.test(a.g.color) ? `background:${a.g.color}` : a.kind === 'gio' || a.kind === 'birthday' ? 'background:var(--red)' : ''}"></span><span class="body"><span class="t">${h(a.title)}</span>${a.age > 0 ? ` <span class="mute">(${a.age} tuổi)</span>` : ''}<br><span class="mute">${h([a.endTime && a.time && 'đến ' + a.endTime, a.place, a.g ? a.g.cal : ''].filter(Boolean).join(', '))}</span></span></button>`;
+const taskRow = it => { const due = nextDue(it, today()), late = due && !it.done && due < today(); return `<div class="it ${it.done ? 'done' : ''}"><button class="chk" data-act="finish" data-arg="${it.id}" aria-label="${it.done ? 'Mở lại' : 'Đánh dấu xong'}: ${h(it.title)}"><i>✓</i></button><button class="body" style="text-align:left" data-act="edit" data-arg="${it.id}"><span class="t">${h(it.title)}</span><br><span class="mute ${late ? 'late' : ''}">${h(due ? describe({ ...it, date: due }) : 'Chưa có hạn')}</span></button></div>`; };
+const bloc = s => {
+  const l = lunarOf(s), [y, m, d] = s.split('-').map(Number);
+  return `<button class="bloc" data-act="goto" data-arg="${s}" aria-label="${dowName(s)} ${dmy(s)}, âm lịch ${l.d} tháng ${l.m}. Mở lịch"><span class="bind"><i></i><i></i><i></i><i></i></span><span class="page"><span class="day ${parseISO(s).getDay() ? '' : 'sun'}">${d}</span><span><span class="dow">${dowName(s)}</span><br>Tháng ${m}, ${y}</span><span class="lunar"><span>Âm lịch<br><b>${l.d} tháng ${lunarMonthName(l.m, l.leap)}</b></span><span style="text-align:right">Ngày ${dayName(d, m, y)}<br>Năm ${yearName(l.y)}</span></span></span></button>`;
+};
+const meter = (label, x) => { if (!x) return `<div class="meter mute">${label}: chưa có số</div>`; const gone = x.reset && x.reset * 1000 < Date.now(), p = gone ? 0 : Math.round(x.pct); return `<div class="meter ${p >= 80 ? 'hot' : ''}"><div><span>${label}</span><b>${p}%</b></div><progress max="100" value="${p}" aria-label="${label}"></progress></div>`; };
+const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'vừa xong' : m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.round(m / 60)} giờ trước` : `${Math.round(m / 1440)} ngày trước`; };
+
+const V = {
+  today() {
+    const t = today(), list = agenda(t, t), late = overdue(), w = C.w, d0 = w?.days.find(x => x.date === t), m = C.mail, u = m?.usage, urgent = (m?.list || []).filter(x => x.urgent);
+    const soon = agenda(addDays(t, 1), addDays(t, 30)).filter(a => a.kind === 'birthday' || a.kind === 'gio').slice(0, 3);
+    return `${bloc(t)}
+    ${!D.set.conn ? `<div class="card"><h2>Bật nhắc khi app đóng</h2><p class="mute" style="margin:4px 0 10px">Kết nối Google để điện thoại đổ chuông, đọc lịch và email.</p><button class="btn sm" data-act="settings" data-arg="google">Kết nối Google</button></div>` : syncState ? `<div class="card"><p class="err">${h(syncState)}</p><button class="link" data-act="refresh">Thử lại</button></div>` : ''}
+    ${late.length ? `<section class="card"><div class="head"><h2 class="late">Quá hạn (${late.length})</h2></div>${late.slice(0, 5).map(taskRow).join('')}</section>` : ''}
+    <section class="card"><div class="head"><h2>Hôm nay</h2><button class="link" data-act="new" data-arg="${t}">Thêm</button></div>${list.length ? list.map(row).join('') : '<p class="mute">Chưa có lịch hay việc nào.</p>'}</section>
+    ${m ? `<section class="card"><div class="head"><h2>Email</h2><button class="link" data-act="mail">${m.unread} chưa đọc</button></div>${urgent.length ? urgent.slice(0, 3).map(mailRow).join('') : '<p class="mute">Không có thư gấp.</p>'}</section>` : ''}
+    <div class="duo"><button class="card" data-act="weather" style="text-align:left"><h2>${h(D.set.place.name)}</h2>${w && w.place === D.set.place.name ? `<div class="big">${sky(w.now.code)[0]} ${w.now.t}°</div><p class="mute">${sky(w.now.code)[1]}${d0 ? `<br>${d0.min}–${d0.max}°, mưa ${d0.rain ?? 0}%` : ''}</p>` : '<p class="mute">Chưa có dự báo</p>'}</button>
+    <button class="card" data-act="claude" style="text-align:left"><h2>Claude</h2>${u ? meter('5 giờ', u.h5) + meter('7 ngày', u.d7) + `<p class="mute" style="font-size:12px;margin-top:6px">${ago(u.at)}</p>` : '<p class="mute">Xem mức sử dụng</p>'}</button></div>
+    ${soon.length ? `<section class="card"><h2>Sinh nhật, giỗ sắp tới</h2>${soon.map(a => row({ ...a, time: a.date.slice(8) + '/' + a.date.slice(5, 7), endTime: null, place: `còn ${diffDays(t, a.date)} ngày, âm ${lunarTxt(a.date)}` })).join('')}</section>` : ''}`;
+  },
+  chat() {
+    return (D.chat.length ? D.chat : [{ text: `Chào ${D.set.call}, Du Ying đây. ${D.set.call[0].toUpperCase() + D.set.call.slice(1)} cứ nói như nhắn tin, ví dụ:\n\n“Mai 9h họp với Lan”\n“20 phút nữa nhắc tôi tắt bếp”\n“Giỗ ông nội 10 tháng 3”\n“Tuần sau có lịch gì”` }]).map((m, i) => `<div class="msg ${m.me ? 'me' : 'ai'}">${h(m.text)}${(m.props || []).map((p, j) => `<div class="prop"><b>${h(KIND[p.kind])}: ${h(p.title)}</b><br><span class="mute">${h(describe(p) || 'Chưa có ngày')}</span><div class="row">${p.saved ? '<span class="tag">Đã lưu</span>' : `<button class="btn sm" data-act="prop" data-arg="${i},${j}">Lưu</button><button class="btn sm alt" data-act="propedit" data-arg="${i},${j}">Sửa</button>`}</div></div>`).join('')}${m.picks ? `<div class="row">${m.picks.map(p => `<button class="btn sm alt" data-act="pick" data-arg="${i},${p.id}">${h(p.label)}</button>`).join('')}</div>` : ''}</div>`).join('') + (busy ? '<div class="msg ai mute">Đang nghĩ…</div>' : '');
+  },
+  cal() {
+    const [y, m] = mon.split('-').map(Number), start = addDays(mon + '-01', -((new Date(y, m - 1, 1).getDay() + 6) % 7)), end = addDays(start, 41), all = agenda(start, end), has = new Set(all.map(a => a.date));
+    let cells = ''; for (let i = 0; i < 42; i++) {
+      const s = addDays(start, i); if (i === 35 && s.slice(0, 7) !== mon) break;
+      const l = lunarOf(s); cells += `<button class="${s.slice(0, 7) !== mon ? 'out ' : ''}${s === today() ? 'today ' : ''}${s === sel ? 'sel ' : ''}${i % 7 === 6 ? 'su ' : ''}${l.d === 1 || l.d === 15 ? 'full' : ''}" data-act="day" data-arg="${s}" aria-label="${dowName(s)} ${dmy(s)}, âm ${l.d}/${l.m}${has.has(s) ? ', có lịch' : ''}" ${s === sel ? 'aria-current="date"' : ''}>${+s.slice(8)}<em>${l.d === 1 ? `${l.d}/${l.m}` : l.d}</em>${has.has(s) ? '<u></u>' : ''}</button>`;
+    }
+    const l = lunarOf(sel), list = all.filter(a => a.date === sel);
+    return `<section class="card"><div class="head">${ib('month', 'left', 'Tháng trước', -1)}<h2 style="font-size:17px">Tháng ${m}, ${y}</h2>${ib('month', 'right', 'Tháng sau', 1)}</div><div class="mon">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<small>${x}</small>`).join('')}${cells}</div></section>
+    <div class="day-h">${nice(sel)}<span class="mute">Âm ${l.d}/${l.m}${l.leap ? ' nhuận' : ''}, ngày ${dayName(+sel.slice(8), +sel.slice(5, 7), +sel.slice(0, 4))}</span></div>
+    <section class="card">${list.length ? list.map(row).join('') : '<p class="mute">Ngày này còn trống.</p>'}</section>
+    <div class="row"><button class="btn grow" data-act="new" data-arg="${sel}">Thêm vào ngày này</button><button class="btn alt" data-act="import">Nhập Excel</button></div>`;
+  },
+  task() {
+    const t = today(), all = D.items.filter(x => x.kind === 'task'), open = all.filter(x => !x.done).map(x => [nextDue(x, t), x]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9') || (a[1].time || '').localeCompare(b[1].time || ''));
+    const g = [['Quá hạn', d => d && d < t], ['Hôm nay', d => d === t], ['7 ngày tới', d => d > t && d <= addDays(t, 7)], ['Sau đó', d => d > addDays(t, 7)], ['Chưa có hạn', d => !d]].map(([n, f]) => [n, open.filter(x => f(x[0]))]).filter(x => x[1].length), done = all.filter(x => x.done).sort((a, b) => b.doneAt - a.doneAt);
+    return `<button class="btn" style="width:100%;margin-bottom:12px" data-act="newtask">Thêm việc</button>${g.length ? g.map(([n, l]) => `<section class="card"><h2 class="${n === 'Quá hạn' ? 'late' : ''}">${n}</h2>${l.map(x => taskRow(x[1])).join('')}</section>`).join('') : '<p class="mute" style="text-align:center;padding:32px 0">Không còn việc nào.<br>Nói “mai nhớ nộp tiền nước” ở tab Trợ lý để thêm nhanh.</p>'}
+    ${done.length ? `<button class="link" data-act="showdone">${showDone ? 'Ẩn' : 'Xem'} ${done.length} việc đã xong</button>${showDone ? `<section class="card">${done.slice(0, 50).map(taskRow).join('')}</section>` : ''}` : ''}`;
+  },
+  note() {
+    return `<div class="row" style="margin-bottom:12px"><input class="grow" style="width:auto;margin:0" id="noteq" type="search" placeholder="Tìm ghi chú" aria-label="Tìm ghi chú" value="${h(noteQ)}"><button class="btn" data-act="newnote">Thêm</button></div><div id="notes">${notes()}</div>`;
+  },
+};
+const findNotes = q => { const f = fold(q).split(/\s+/).filter(Boolean); return D.items.filter(x => x.kind === 'note' && f.every(w => fold(x.title + ' ' + (x.note || '')).includes(w))).sort((a, b) => b.updatedAt - a.updatedAt); };
+const notes = () => findNotes(noteQ).map(n => `<button class="card" style="width:100%;text-align:left;display:block" data-act="edit" data-arg="${n.id}"><h2>${h(n.title)}</h2>${n.note ? `<p style="white-space:pre-line">${h(n.note.length > 220 ? n.note.slice(0, 220) + '…' : n.note)}</p>` : ''}<p class="mute">${nice(iso(new Date(n.updatedAt)))}</p></button>`).join('') || `<p class="mute" style="text-align:center;padding:32px 0">${noteQ ? 'Không tìm thấy ghi chú nào.' : 'Chưa có ghi chú.'}</p>`;
+const mailTime = m => { const d = new Date(m.at), s = iso(d); return s === today() ? hm(d) : `${+s.slice(8)}/${+s.slice(5, 7)}`; };
+const mailRow = m => `<button class="it" data-act="mailopen" data-arg="${h(m.id)}"><span class="when">${mailTime(m)}</span><span class="body"><span class="t">${h(m.subject)}</span>${m.urgent ? ' <span class="tag r">Gấp</span>' : ''}<br><span class="mute">${h(m.from.replace(/<.*>/, '').replace(/"/g, '').trim() || m.from)}</span></span></button>`;
+
+const TABS = [['today', 'Hôm nay', 'today'], ['chat', 'Trợ lý', 'chat'], ['cal', 'Lịch', 'cal'], ['task', 'Việc', 'task'], ['note', 'Ghi chú', 'note']];
+function render(keep) {
+  const y = scrollY; $('#top').innerHTML = `<h1>${tab === 'today' ? 'Du Ying' : TABS.find(t => t[0] === tab)[1]}</h1>${D.set.conn ? ib('refresh', 'sync', 'Cập nhật') : ''}${ib('settings', 'gear', 'Cài đặt')}`;
+  $('#view').innerHTML = V[tab](); $('#view').classList.toggle('chatting', tab === 'chat'); $('#composer').hidden = tab !== 'chat'; $('#toast').classList.toggle('up', tab === 'chat');
+  $('#tabs').innerHTML = TABS.map(([k, n, i]) => `<button data-act="tab" data-arg="${k}" ${k === tab ? 'aria-current="page"' : ''}>${ic(i)}${n}</button>`).join('');
+  if (keep) scrollTo(0, y); else if (tab === 'chat') scrollTo(0, document.body.scrollHeight);
+}
+function go(t) { tab = t; render(); if (t !== 'chat') scrollTo(0, 0); if (t === 'cal') loadMonth(mon).then(quiet, e => toast(e.message)); }
+
+// ---------- Trợ lý ----------
+const reply = (text, x = {}) => { D.chat.push({ text, ...x }); if (D.chat.length > 80) D.chat.splice(0, D.chat.length - 80); save(); if (tab === 'chat') render(); if (D.set.speak && window.speechSynthesis) { speechSynthesis.cancel(); const s = new SpeechSynthesisUtterance(text); s.lang = 'vi-VN'; speechSynthesis.speak(s); } };
+const lines = (list, multi) => { let d = ''; return list.map(a => { const hd = multi && a.date !== d ? `\n${nice(a.date)} (âm ${lunarTxt(a.date)})\n` : ''; d = a.date; return `${hd}• ${a.time ? a.time + (a.endTime ? '–' + a.endTime : '') + ' ' : ''}${a.title}${a.place ? ', ' + a.place : ''}`; }).join('\n').trim(); };
+const matches = q => { const w = fold(q).split(/\s+/).filter(Boolean); return D.items.filter(x => !x.done && w.every(t => fold(x.title).includes(t))); };
+function saveItem(x) {
+  const c = clash(x), it = add(x); return `Đã lưu ${KIND[it.kind].toLowerCase()}: ${it.title}${describe(it) ? '\n' + describe(it) : ''}${c.length ? `\n⚠️ Trùng giờ với: ${c.map(a => `${a.title} (${a.time})`).join(', ')}` : ''}`;
+}
+function applyOp(r, it) {
+  if (r.type === 'done') { if (it.kind === 'task') { finish(it); return `Đã đánh dấu xong: ${it.title}`; } return `“${it.title}” là ${KIND[it.kind].toLowerCase()}, không cần đánh dấu xong.`; }
+  if (r.type === 'delete') { mutate(() => drop(it), `Đã xóa “${it.title}”`); return `Đã xóa: ${it.title}. Nói “hoàn tác” để lấy lại.`; }
+  const o = {}; if (r.date) { o.date = r.date; if (it.endDate) o.endDate = addDays(r.date, diffDays(it.date, it.endDate)); if (it.lunar) o.lunar = null; }
+  if (r.time) { o.time = r.time; o.endTime = r.endTime || null; if (it.endTime && it.time && !r.endTime) { const mins = t => t.slice(0, 2) * 60 + +t.slice(3), e = mins(r.time) + mins(it.endTime) - mins(it.time); if (e < 1440) o.endTime = `${pad(Math.floor(e / 60))}:${pad(e % 60)}`; } if (!it.date && !r.date) o.date = today(); }
+  if (it.kind === 'birthday' || it.kind === 'gio') return 'Sinh nhật và giỗ thì bấm vào mục đó để sửa ngày cho chính xác.';
+  if (it.doneThrough) o.doneThrough = null;
+  mutate(() => touch(it, o), 'Đã dời.'); return `Đã dời ${it.title} sang ${describe(it).replace(/^./, c => c.toLowerCase())}.`;
+}
+async function answer(r) {
+  const t = today();
+  switch (r.what) {
+    case 'agenda': {
+      const [a, b] = r.range; let note = ''; for (let ym = a.slice(0, 7); ym <= b.slice(0, 7); ym = nextMonth(ym)) await loadMonth(ym).catch(e => { note = '\n\n(Chưa cập nhật được lịch Google: ' + e.message + ')'; });
+      const l = agenda(a, b).filter(x => !r.only || x.kind === r.only), late = a === t ? overdue() : [], name = a === b ? `${nice(a)}, ${a === t || diffDays(t, a) === 1 ? dowName(a).toLowerCase() + ' ' : ''}âm ${lunarTxt(a)}` : `Từ ${dmy(a)} đến ${dmy(b)}`;
+      return `${name}: ${l.length ? `${l.length} mục.\n${lines(l, a !== b)}` : r.only ? 'không có việc nào.' : 'chưa có lịch hay việc nào.'}${late.length ? `\n\nQuá hạn: ${late.map(x => x.title).join(', ')}` : ''}${note}`;
+    }
+    case 'busy': { const l = agenda(r.date, r.date).filter(a => a.kind === 'event'); if (!r.time) return l.length ? `${nice(r.date)} có:\n${lines(l)}` : `${nice(r.date)} không bận gì.`; const c = clash({ kind: 'event', date: r.date, time: r.time }); const day = l.filter(a => !a.time); return c.length ? `Có bận:\n${lines(c)}` : `Lúc ${r.time} ${nice(r.date).toLowerCase()} đang trống${day.length ? `, nhưng cả ngày có: ${day.map(a => a.title).join(', ')}` : ''}.`; }
+    case 'free': {
+      const [a, b] = r.range, out = [];
+      for (let d = a, n = 0; d <= b && n < 7; d = addDays(d, 1), n++) { let cur = '08:00'; const gaps = []; for (const x of [...agenda(d, d).filter(x => x.time && x.kind === 'event'), { time: '18:00' }]) { if (x.time > cur) gaps.push(`${cur}–${x.time > '18:00' ? '18:00' : x.time}`); const e = x.endTime || plusHour(x.time); if (e > cur) cur = e; if (cur >= '18:00') break; } out.push(`${nice(d)}: ${gaps.join(', ') || 'kín giờ'}`); }
+      return `Giờ trống trong khoảng 8–18 giờ:\n${out.join('\n')}`;
+    }
+    case 'lunar': { const l = lunarOf(r.date), [y, m, d] = r.date.split('-').map(Number); return `${dowName(r.date)} ${dmy(r.date)} là ngày ${l.d} tháng ${lunarMonthName(l.m, l.leap)} âm lịch, ngày ${dayName(d, m, y)}, năm ${yearName(l.y)}${r.date > t ? `. Còn ${diffDays(t, r.date)} ngày.` : '.'}`; }
+    case 'birthday': { const l = agenda(...r.range).filter(a => a.kind === 'birthday' || a.kind === 'gio'); return l.length ? l.map(a => `• ${nice(a.date)}: ${a.title}${a.age > 0 ? `, ${a.age} tuổi` : ''} (âm ${lunarTxt(a.date)})`).join('\n') : 'Không có sinh nhật hay ngày giỗ nào trong thời gian đó.'; }
+    case 'note': { const l = findNotes(r.q).slice(0, 5); return l.length ? l.map(n => `• ${n.title}${n.note ? '\n' + n.note.slice(0, 300) : ''}`).join('\n') : 'Không tìm thấy ghi chú nào.'; }
+    case 'weather': {
+      const p = r.place ? await findPlace(r.place) : D.set.place; let w; if (r.place) w = await forecast(p); else { await loadWeather(); w = C.w; }
+      const d = w.days.find(x => x.date === r.date); if (!d) return 'Dự báo chỉ có cho 14 ngày tới.';
+      return `${p.name}, ${nice(r.date).toLowerCase()}: ${sky(d.code)[0]} ${sky(d.code)[1].toLowerCase()}, ${d.min}–${d.max}°C, khả năng mưa ${d.rain ?? 0}%.${r.date === t ? ` Hiện ${w.now.t}°C, cảm giác ${w.now.feel}°C.` : ''}${d.rain >= 50 ? ' Nên mang áo mưa.' : ''}`;
+    }
+    case 'email': { if (!D.set.conn) return 'Cần kết nối Google trong Cài đặt để đọc email.'; await loadMail(); const u = C.mail.list.filter(m => m.urgent), s = l => l.map(m => `• ${mailTime(m)} ${m.from.replace(/<.*>/, '').replace(/"/g, '').trim()}: ${m.subject}`).join('\n'); return `Có ${C.mail.unread} thư chưa đọc.\n${u.length ? `Thư gấp (${u.length}):\n${s(u)}` : `Không có thư gấp trong 7 ngày qua.${C.mail.list.length ? '\nMới nhất:\n' + s(C.mail.list.slice(0, 5)) : ''}`}`; }
+    case 'claude': { if (D.set.conn) await loadMail(); const u = C.mail?.usage; if (!u) return 'Chưa có số từ máy tính. Chạm ô Claude ở tab Hôm nay để cài, hoặc xem tại claude.ai/settings/usage.'; const p = (n, x) => (x ? `${n}: ${x.reset * 1000 < Date.now() && x.reset ? '0% (đã sang chu kỳ mới)' : `${Math.round(x.pct)}%${x.reset ? `, làm mới lúc ${hm(new Date(x.reset * 1000))} ${nice(iso(new Date(x.reset * 1000))).toLowerCase()}` : ''}`}` : `${n}: chưa có số`); return `${p('5 giờ', u.h5)}\n${p('7 ngày', u.d7)}\nCập nhật ${ago(u.at)}.`; }
+  }
+}
+export function fromAI(a) {
+  const D8 = /^\d{4}-\d{2}-\d{2}$/, okD = s => D8.test(s || '') && valid(...s.split('-').map(Number)), T = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const x = { kind: KIND[a.kind] ? a.kind : 'task', title: String(a.title || '').slice(0, 200), repeat: REP[a.repeat] ? a.repeat : 'none' };
+  if (okD(a.date)) x.date = a.date; if (T.test(a.time || '')) x.time = a.time; if (x.time && T.test(a.endTime || '') && a.endTime > x.time) x.endTime = a.endTime;
+  if (x.date && okD(a.endDate) && a.endDate > x.date) x.endDate = a.endDate;
+  if (a.place) x.place = String(a.place); if (a.note) x.note = String(a.note);
+  if (Array.isArray(a.remindMinutes) && a.remindMinutes.length) x.remind = a.remindMinutes.filter(n => n >= 0 && n <= 40320).slice(0, 5);
+  if (x.kind === 'birthday' || x.kind === 'gio') { x.repeat = 'yearly'; x.time = null; }
+  if (a.lunarDay >= 1 && a.lunarDay <= 30) { const l = { d: a.lunarDay, m: a.lunarMonth >= 1 && a.lunarMonth <= 12 ? a.lunarMonth : null }; x.date = nextLunar(l, today()); if (x.repeat === 'yearly' && l.m || x.repeat === 'monthly') x.lunar = x.repeat === 'monthly' ? { d: l.d, m: null } : l; }
+  else if (x.date && x.repeat === 'yearly' && x.date < today()) { if (x.kind === 'birthday') x.year = +x.date.slice(0, 4); x.date = occurrences(x, today(), addDays(today(), 1500))[0]; }
+  return x;
+}
+async function say(text) {
+  text = text.trim(); if (!text || busy) return; if (tab !== 'chat') go('chat');
+  D.chat.push({ me: 1, text }); save(); busy = true; render();
+  const end = (s, x) => { busy = false; reply(s, x); };
+  try {
+    let r = parse(text);
+    if (pending) { // đang chờ người dùng bổ sung ngày hoặc giờ
+      const p = pending; pending = null;
+      if (/^(thoi|bo|huy)( di| qua)?$/.test(fold(text))) return end('Đã bỏ qua.');
+      const x = extract(text), got = p.need === 'time' ? x.time || (/ca ngay/.test(fold(text)) ? 'all' : null) || (/^\d{1,2}$/.test(text) && +text < 24 ? extract(`${text} giờ ${{ sang: 'sáng', chieu: 'chiều', toi: 'tối', trua: 'trưa' }[p.period] || ''}`).time : null) : x.date;
+      if (got && cleanTitle(x.rest).split(' ').filter(Boolean).length <= 2) {
+        if (p.need === 'time') { if (got !== 'all') p.item.time = p.period && /chieu|toi/.test(p.period) && got < '12:00' ? plus12(got) : got; if (x.endTime) p.item.endTime = x.endTime; }
+        else { p.item.date = x.date; if (x.time && p.item.kind !== 'birthday' && p.item.kind !== 'gio') p.item.time = x.time; if (p.item.kind === 'gio' || x.lunar) { p.item.lunar = x.lunar || { d: +x.date.slice(8), m: +x.date.slice(5, 7) }; p.item.date = nextLunar(p.item.lunar, today()); } }
+        if (p.need === 'date' && p.item.kind === 'event' && !p.item.time && !x.allDay) { pending = { need: 'time', item: p.item, period: x.period }; return end('Mấy giờ ạ? (hoặc nói “cả ngày”)'); }
+        let s; mutate(() => { s = saveItem(p.item); }); return end(s);
+      }
+    }
+    if (r.type === 'undo') return end(undo() ? 'Đã hoàn tác.' : 'Không có gì để hoàn tác.');
+    if (r.type === 'ask') return end(await answer(r));
+    if (r.type === 'need') { pending = r; return end(r.need === 'time' ? `${r.item.title}, ${nice(r.item.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)` : `${r.item.title}: ngày nào ạ?`); }
+    if (r.type === 'add') { let s; mutate(() => { s = saveItem(r.item); }); return end(s); }
+    if (['done', 'delete', 'move'].includes(r.type)) {
+      let l = matches(r.q); if (r.type === 'done') l = l.filter(x => x.kind === 'task'); if (r.type === 'delete' && r.date) l = l.filter(x => occurrences(x, r.date, r.date).length);
+      if (!l.length) return end(`Không thấy mục nào tên “${r.q}” trong Du Ying. Lịch từ các lịch Google khác thì sửa trong Google Calendar.`);
+      if (l.length === 1 && !(r.type === 'delete' && l[0].repeat !== 'none')) return end(applyOp(r, l[0]));
+      return end(l.length === 1 ? `“${l[0].title}” lặp ${REP[l[0].repeat].toLowerCase()}. Xóa cả chuỗi?` : 'Mục nào ạ?', { op: r, picks: l.slice(0, 6).map(x => ({ id: x.id, label: l.length === 1 ? 'Xóa cả chuỗi' : `${x.title}${x.date ? ', ' + nice(nextDue(x, today()) || x.date) : ''}` })) });
+    }
+    if (!D.set.key) return end('Tôi chưa hiểu câu này. Thử nói rõ ngày, giờ và việc, ví dụ “thứ sáu 14h họp khách”. Câu tự do cần khóa Gemini, thêm trong Cài đặt.');
+    const hist = D.chat.slice(-9).filter(m => m.me || m.ai).map(m => ({ role: m.me ? 'user' : 'model', parts: [{ text: m.text }] })); while (hist[0]?.role === 'model') hist.shift();
+    const a = await gemini(D.set.key, D.set.call, hist), props = a.items.map(fromAI).filter(x => x.title);
+    end(a.reply || (props.length ? 'Xem lại rồi bấm Lưu nhé.' : '…'), { ai: 1, ...(props.length && { props }) });
+  } catch (e) { console.error(e); end(e.message || 'Có lỗi, bạn thử lại.'); }
+}
+const plus12 = t => `${pad(+t.slice(0, 2) + 12)}${t.slice(2)}`;
+let rec = null;
+function listen() {
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (rec) { rec.stop(); return; }
+  if (!R) { $('#say').focus(); toast('Máy này không hỗ trợ nghe trong app. Bấm micrô trên bàn phím để nói.'); return; }
+  rec = new R(); rec.lang = 'vi-VN'; rec.interimResults = true; let text = '';
+  rec.onresult = e => { text = [...e.results].map(r => r[0].transcript).join(' '); $('#say').value = text; };
+  rec.onerror = e => { if (e.error !== 'no-speech' && e.error !== 'aborted') { $('#say').focus(); toast(e.error === 'not-allowed' ? 'Hãy cho phép dùng micrô, hoặc bấm micrô trên bàn phím.' : 'Không nghe được. Thử micrô trên bàn phím.'); } };
+  rec.onend = () => { rec = null; $('#mic').classList.remove('live'); if (text) { $('#say').value = ''; say(text); } };
+  try { rec.start(); $('#mic').classList.add('live'); } catch { rec = null; $('#say').focus(); }
+}
+
+// ---------- Khung nổi ----------
+function sheet(title, html, onOpen) { const d = $('#sheet'); d.innerHTML = `<div class="sh"><div class="head"><h2>${h(title)}</h2>${ib('close', 'x', 'Đóng')}</div>${html}</div>`; if (!d.open) { d.showModal(); const b = $('#toast'); if (b.showPopover && b.matches(':popover-open')) { b.hidePopover(); b.showPopover(); } } d.scrollTop = 0; onOpen?.(d); }
+const close = () => $('#sheet').open && $('#sheet').close();
+const opt = (o, v) => Object.entries(o).map(([k, n]) => `<option value="${k}" ${String(v) === k ? 'selected' : ''}>${n}</option>`).join('');
+const REM = { '': 'Theo mặc định', 0: 'Đúng giờ', 10: 'Trước 10 phút', 15: 'Trước 15 phút', 30: 'Trước 30 phút', 60: 'Trước 1 giờ', 120: 'Trước 2 giờ', 1440: 'Trước 1 ngày', 4320: 'Trước 3 ngày', 10080: 'Trước 1 tuần' };
+let form = null;
+function edit(x, after) {
+  form = { x, after }; const L = x.lunar, rem = x.remind?.length ? x.remind : [''];
+  const remOpts = { ...REM }; for (const r of rem) if (r !== '' && !(r in remOpts)) remOpts[r] = `Trước ${r} phút`;
+  sheet(x.id ? 'Sửa' : 'Thêm mới', `<form id="f" autocomplete="off">
+    <label>Loại<select name="kind">${opt(KIND, x.kind)}</select></label>
+    <label>Tên<input name="title" value="${h(x.title)}" required maxlength="200"></label>
+    <div data-for="event task birthday gio"><label class="ck"><input type="checkbox" name="lun" ${L ? 'checked' : ''}>Tính theo ngày âm</label>
+    <div class="two" data-l="1"><label>Ngày âm<input name="ld" type="number" inputmode="numeric" min="1" max="30" value="${L?.d ?? ''}"></label><label>Tháng âm<input name="lm" type="number" inputmode="numeric" min="1" max="12" value="${L?.m ?? ''}" placeholder="Mọi tháng"></label></div>
+    <div data-l="0"><label>Ngày<input name="date" type="date" value="${x.date || ''}"></label></div></div>
+    <div data-for="event task"><div class="two"><label>Giờ<input name="time" type="time" value="${x.time || ''}"></label><label data-for="event">Đến giờ<input name="endTime" type="time" value="${x.endTime || ''}"></label></div>
+    <p class="mute" style="margin:-6px 0 12px" data-for="event">Bỏ trống giờ là lịch cả ngày.</p>
+    <label data-for="event">Đến hết ngày (nếu nhiều ngày)<input name="endDate" type="date" value="${x.endDate || ''}"></label>
+    <label>Lặp lại<select name="repeat">${opt(REP, x.repeat || 'none')}</select></label></div>
+    <label data-for="birthday">Năm sinh (nếu biết)<input name="year" type="number" inputmode="numeric" min="1900" max="2100" value="${x.year || ''}"></label>
+    <div data-for="event task birthday gio"><label>Nhắc<select name="remind">${opt(remOpts, rem[0])}</select></label>${rem.length > 1 ? `<p class="mute" style="margin:-6px 0 12px">Mục này có ${rem.length} mốc nhắc. Đổi ô trên sẽ thay tất cả.</p>` : ''}</div>
+    <label data-for="event">Địa điểm<input name="place" value="${h(x.place)}"></label>
+    <label>Nội dung<textarea name="note" rows="${x.kind === 'note' ? 8 : 3}">${h(x.note)}</textarea></label>
+    <p class="err" id="ferr" role="alert"></p><div class="row"><button class="btn grow">Lưu</button>${x.id ? '<button type="button" class="btn bad" data-act="del">Xóa</button>' : ''}</div></form>`, d => {
+    const f = d.querySelector('#f'), upd = () => { for (const e of f.querySelectorAll('[data-for]')) e.hidden = !e.dataset.for.split(' ').includes(f.kind.value); for (const e of f.querySelectorAll('[data-l]')) e.hidden = (e.dataset.l === '1') !== f.lun.checked; };
+    f.onchange = e => { if (e.target.name === 'kind' && f.kind.value === 'gio') f.lun.checked = true; upd(); }; f.onsubmit = e => { e.preventDefault(); submit(f); }; upd();
+  });
+}
+function submit(f) {
+  const v = Object.fromEntries(new FormData(f)), k = v.kind, bad = m => { $('#ferr').textContent = m; }, t = today();
+  const o = { kind: k, title: v.title.trim(), note: v.note.trim(), date: null, time: null, endTime: null, endDate: null, lunar: null, repeat: 'none', place: '', year: null, remind: null };
+  if (!o.title) return bad('Cần có tên.');
+  if (k !== 'note') {
+    const fixed = k === 'birthday' || k === 'gio'; o.repeat = fixed ? 'yearly' : v.repeat; if (!fixed) o.time = v.time || null;
+    if (v.lun) {
+      if (!v.ld) return bad('Cần có ngày âm.'); const l = { d: +v.ld, m: v.lm ? +v.lm : null };
+      if (o.repeat === 'yearly' && !l.m) return bad('Lặp hằng năm thì cần có tháng âm.'); if (o.repeat === 'monthly') l.m = null;
+      o.date = nextLunar(l, t); if (o.repeat === 'yearly' || o.repeat === 'monthly') o.lunar = l;
+    } else o.date = v.date || null;
+    if (!o.date && k !== 'task') return bad('Cần có ngày.'); if (!o.date && (o.time || o.repeat !== 'none')) return bad('Có giờ hoặc lặp lại thì cần có ngày.');
+    if (k === 'event') { o.place = v.place.trim(); if (o.time && v.endTime) o.endTime = v.endTime; if (v.endDate && v.endDate !== o.date) o.endDate = v.endDate; if (o.endDate && o.endDate < o.date) return bad('Ngày kết thúc phải sau ngày bắt đầu.'); if (o.endTime && !o.endDate && o.endTime <= o.time) return bad('Giờ kết thúc phải sau giờ bắt đầu.'); }
+    if (k === 'birthday' && v.year) o.year = +v.year;
+    const old = form.x.remind; o.remind = v.remind === '' ? null : old?.length && String(old[0]) === v.remind ? old : [+v.remind];
+  }
+  const { x, after } = form, c = clash({ ...o, id: x.id }), it = D.items.find(i => i.id === x.id);
+  if (it && (it.date !== o.date || it.repeat !== o.repeat)) o.doneThrough = null;
+  close(); mutate(() => { if (it) touch(it, o); else add(o); after?.(); }, c.length ? `Đã lưu. Trùng giờ với ${c[0].title}` : 'Đã lưu.');
+}
+const TPL = 'mau-nhap-lich.xlsx'; let imp = [];
+function importSheet() {
+  sheet('Nhập từ Excel', `<p>File cần hai cột <b>Tên</b> và <b>Ngày</b>. Các cột khác có cũng được. File được đọc ngay trên máy.</p><p style="margin:10px 0"><a href="${TPL}" download>Tải file mẫu</a></p><label>Chọn file .xlsx hoặc .csv<input type="file" id="xf" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:block;margin-top:8px"></label><div id="xo"></div>`, d => {
+    d.querySelector('#xf').onchange = async e => {
+      const o = d.querySelector('#xo'), file = e.target.files[0]; if (!file) return; o.innerHTML = '<p class="mute">Đang đọc…</p>';
+      try { imp = rowsToItems(await readFile(file), D.items); } catch (err) { imp = []; o.innerHTML = `<p class="err">${h(err.message)}</p>`; return; }
+      const bad = imp.filter(x => x.error), n = imp.filter(x => x.item && !x.dup && !x.past).length;
+      o.innerHTML = `<p style="margin:10px 0"><b>${imp.length} dòng</b>: ${n} sẽ lưu${bad.length ? `, ${bad.length} lỗi` : ''}${imp.some(x => x.dup) ? `, ${imp.filter(x => x.dup).length} trùng` : ''}${imp.some(x => x.past) ? `, ${imp.filter(x => x.past).length} đã qua` : ''}.</p><section class="card">${imp.map((x, i) => `<label class="ck" style="align-items:flex-start;padding:8px 0;font-weight:400"><input type="checkbox" data-i="${i}" ${x.error ? 'disabled' : x.dup || x.past ? '' : 'checked'}><span><b>${h(x.item?.title || x.title || 'Không tên')}</b><br><span class="mute ${x.error ? 'late' : ''}">Dòng ${x.row}: ${h(x.error || [KIND[x.item.kind], describe(x.item), x.dup && 'đã có', x.past && 'đã qua'].filter(Boolean).join(', '))}</span></span></label>`).join('')}</section><button class="btn" style="width:100%" data-act="importsave">Lưu các mục đã chọn</button>`;
+    };
+  });
+}
+function mailSheet() { const l = C.mail?.list || []; sheet(`Email: ${C.mail?.unread ?? 0} chưa đọc`, `<p class="mute">Thư chưa đọc trong 7 ngày qua, không gồm quảng cáo và mạng xã hội.</p><section class="card" style="margin-top:10px">${[...l].sort((a, b) => !!b.urgent - !!a.urgent || b.at - a.at).map(mailRow).join('') || '<p class="mute">Không có thư nào.</p>'}</section>`); }
+function mailOpen(id) {
+  const m = C.mail.list.find(x => x.id === id), x = extract(`${m.subject} . ${m.snippet}`, new Date(m.at)), has = x.date && x.date >= today();
+  sheet('Thư', `<h2>${h(m.subject)}</h2><p class="mute">${h(m.from)}, ${mailTime(m)}</p>${m.urgent ? `<p style="margin-top:6px"><span class="tag r">Gấp: ${h(m.urgent)}</span></p>` : ''}<p style="margin:12px 0">${h(m.snippet)}…</p><div class="row">${has ? `<button class="btn" data-act="mailadd" data-arg="${h(id)}">Thêm lịch ${nice(x.date).toLowerCase()}${x.time ? ' ' + x.time : ''}</button>` : ''}<a class="btn alt" target="_blank" rel="noopener" href="https://mail.google.com/mail/u/0/#inbox/${encodeURIComponent(id)}">Mở Gmail</a>${D.set.key ? `<button class="btn alt" data-act="mailai" data-arg="${h(id)}">Nhờ Gemini tìm lịch hẹn</button>` : ''}</div>${D.set.key ? '<p class="mute" style="margin-top:10px">Bấm nút Gemini thì nội dung thư này được gửi cho Google Gemini. Đừng dùng với thư mật.</p>' : ''}<div id="mo"></div>`);
+}
+function weatherSheet() { const w = C.w; sheet('Thời tiết', `<form id="wf" class="row"><input class="grow" style="width:auto;margin:0" name="p" value="${h(D.set.place.name)}" aria-label="Nơi xem thời tiết"><button class="btn">Đổi nơi</button></form><p class="err" id="we"></p>${w ? `<section class="card" style="margin-top:12px">${w.days.slice(0, 10).map(d => `<div class="it"><span class="when" style="width:96px">${nice(d.date).split(',')[0]}<br><span class="mute">${+d.date.slice(8)}/${+d.date.slice(5, 7)}</span></span><span class="body">${sky(d.code)[0]} ${sky(d.code)[1]}<br><span class="mute">Mưa ${d.rain ?? 0}%</span></span><b>${d.min}–${d.max}°</b></div>`).join('')}</section><p class="mute">Nguồn: Open-Meteo</p>` : ''}`, d => { d.querySelector('#wf').onsubmit = async e => { e.preventDefault(); try { D.set.place = await findPlace(e.target.p.value.trim()); await loadWeather(true); save(); weatherSheet(); render(true); } catch (x) { $('#we').textContent = x.message; } }; }); }
+function claudeSheet() {
+  const u = C.mail?.usage; sheet('Mức dùng Claude', `${u ? `<section class="card">${meter('5 giờ', u.h5)}${meter('7 ngày', u.d7)}<p class="mute" style="margin-top:8px">Máy tính gửi lên ${ago(u.at)}.${u.h5?.reset * 1000 > Date.now() ? ` Hạn mức 5 giờ làm mới lúc ${hm(new Date(u.h5.reset * 1000))}.` : ''}</p></section>` : ''}<a class="btn" style="width:100%" target="_blank" rel="noopener" href="https://claude.ai/settings/usage">Xem số chính xác trên claude.ai</a>
+  <h2 style="margin-top:18px">Tự cập nhật từ máy tính</h2><p class="mute">Claude Code trong terminal gửi mức dùng lên đây mỗi khi bạn dùng nó. App Claude trên máy tính và claude.ai không gửi được.</p>${D.set.usageToken ? `<ol><li>Bấm nút dưới, gửi mã sang máy tính. Mã này chỉ ghi được mức dùng, không đọc được gì.</li><li>Trên máy tính, mở terminal trong thư mục du-ying và chạy <code>node tools/claude-usage.mjs --install</code></li><li>Dán mã khi được hỏi.</li></ol><button class="btn alt" data-act="copypc">Chép mã máy tính</button>` : '<p class="mute" style="margin-top:8px">Cần kết nối Google trước.</p>'}`);
+}
+
+// ---------- Cài đặt ----------
+function settings(at) {
+  const s = D.set, m = s.mailCfg;
+  sheet('Cài đặt', `<section class="card"><label>Du Ying gọi bạn là<input data-set="call" value="${h(s.call)}" maxlength="30"></label><label class="ck"><input type="checkbox" data-set="speak" ${s.speak ? 'checked' : ''}>Đọc to câu trả lời</label></section>
+  <section class="card" id="s-google"><h2>Google: lịch, email, nhắc khi app đóng</h2>${s.conn ? `<p style="margin:6px 0 10px">Đã kết nối. Lịch và việc được chép sang lịch “Du Ying”.</p><div class="row"><button class="btn sm" data-act="copyphone">Chép mã kết nối</button><button class="btn sm alt" data-act="cals">Chọn lịch</button><button class="btn sm bad" data-act="disc">Ngắt</button></div><p class="mute" style="margin-top:8px">Dùng mã kết nối để nối điện thoại. Giữ kín như mật khẩu: ai có mã thì đọc được lịch và email của bạn.</p>`
+    : `<p class="mute" style="margin:4px 0 10px">Lần đầu thì làm trên máy tính, khoảng 5 phút. Đã làm rồi thì chỉ cần dán mã kết nối.</p><label>Mã kết nối<input id="code" placeholder="DUYING.…" autocomplete="off" autocapitalize="off" spellcheck="false"></label><div class="row"><button class="btn sm" data-act="usecode">Kết nối</button><button class="btn sm alt" data-act="setup">Cài lần đầu</button></div>`}<p class="err" id="ge" role="alert"></p></section>
+  ${m ? `<section class="card"><h2>Email gấp</h2><label class="ck"><input type="checkbox" id="m-al" ${m.alert ? 'checked' : ''}>Báo lên điện thoại khi có thư gấp</label><label>Người gửi luôn coi là gấp (mỗi dòng một email hoặc tên)<textarea id="m-se">${h(m.senders.join('\n'))}</textarea></label><label>Từ khóa gấp (cách nhau bằng dấu phẩy)<input id="m-kw" value="${h(m.keywords.join(', '))}"></label><div class="two"><label>Yên tĩnh từ (giờ)<input id="m-q1" type="number" min="0" max="23" value="${m.quietFrom}"></label><label>đến (giờ)<input id="m-q2" type="number" min="0" max="23" value="${m.quietTo}"></label></div><button class="btn sm" data-act="savemail">Lưu mục email</button></section>` : ''}
+  <section class="card"><h2>Nhắc mặc định</h2><div class="two" style="margin-top:6px"><label>Lịch có giờ<select data-set="remindEvent">${opt(Object.fromEntries(Object.entries(REM).filter(x => x[0] !== '' && +x[0] <= 1440)), s.remindEvent)}</select></label><label>Việc<select data-set="remindTask">${opt(Object.fromEntries(Object.entries(REM).filter(x => x[0] !== '' && +x[0] <= 1440)), s.remindTask)}</select></label></div><p class="mute">Lịch cả ngày, sinh nhật, giỗ: 20:00 tối hôm trước. Việc chỉ có ngày: 8:00 sáng.</p></section>
+  <section class="card"><h2>Gemini</h2><p class="mute" style="margin:4px 0 8px">Để hiểu câu nói tự do. Lấy khóa tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Khóa chỉ lưu trên máy này. Với gói miễn phí, Google có thể dùng nội dung bạn gửi để cải thiện sản phẩm.</p><label>Khóa API<input id="key" type="password" value="${h(s.key)}" autocomplete="off"></label><button class="btn sm" data-act="savekey">Kiểm tra và lưu</button><p id="ke" class="mute" role="status"></p></section>
+  <section class="card"><h2>Dữ liệu</h2><p class="mute" style="margin:4px 0 10px">Dữ liệu nằm trên máy này. Hãy sao lưu trước khi đổi máy hay xóa app. File sao lưu không chứa khóa và mã kết nối.</p><div class="row"><button class="btn sm alt" data-act="import">Nhập Excel</button><button class="btn sm alt" data-act="backup">Sao lưu</button><button class="btn sm alt" data-act="restore">Khôi phục</button><button class="btn sm bad" data-act="wipe">Xóa hết</button></div><input type="file" id="rf" accept=".json" hidden></section>`, d => {
+    for (const e of d.querySelectorAll('[data-set]')) e.onchange = () => { const k = e.dataset.set; D.set[k] = e.type === 'checkbox' ? e.checked : e.tagName === 'SELECT' ? +e.value : e.value.trim() || 'bạn'; if (k.startsWith('remind')) for (const it of D.items) if (it.date && !it.remind) it.dirty = true; save(); render(true); sync(); };
+    if (at) d.querySelector('#s-' + at)?.scrollIntoView();
+  });
+}
+async function setup() {
+  sheet('Cài kết nối Google', `<p>Bạn tạo một đoạn mã trong chính tài khoản Google của mình. Không ai khác xem được dữ liệu.</p><ol>
+  <li>Mở <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> bằng Gmail cá nhân. Đặt tên dự án là <b>Du Ying</b>.</li>
+  <li>Xóa hết chữ trong file <code>Code.gs</code>, bấm nút dưới rồi dán vào.<br><button class="btn sm alt" data-act="copyfile" data-arg="gas/Code.gs">Chép mã Code.gs</button></li>
+  <li>Bấm bánh răng <b>Cài đặt dự án</b>, tick <b>Hiển thị tệp kê khai "appsscript.json"</b>. Quay lại phần mã, mở <code>appsscript.json</code>, xóa hết rồi dán.<br><button class="btn sm alt" data-act="copyfile" data-arg="gas/appsscript.json">Chép appsscript.json</button></li>
+  <li>Bấm lưu. Mở lại <code>Code.gs</code>, chọn hàm <b>caiDat</b>, bấm <b>Chạy</b>. Google hỏi quyền thì chọn tài khoản của bạn. Nếu báo chưa xác minh: bấm <b>Nâng cao</b>, rồi <b>Đi tới Du Ying</b>. Đây là mã của chính bạn.</li>
+  <li>Nhật ký hiện một mã bí mật dài. Chép mã đó vào ô dưới.</li>
+  <li>Bấm <b>Triển khai</b>, <b>Tùy chọn triển khai mới</b>, loại <b>Ứng dụng web</b>. Thực thi bằng: <b>Tôi</b>. Ai có quyền truy cập: <b>Bất kỳ ai</b>. Bấm Triển khai rồi chép URL kết thúc bằng <code>/exec</code>.</li></ol>
+  <label>Mã bí mật<input id="tk" autocomplete="off" spellcheck="false"></label><label>URL ứng dụng web<input id="ur" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec"></label><button class="btn" style="width:100%" data-act="connect">Kiểm tra và kết nối</button><p class="err" id="ge" role="alert"></p>`);
+}
+async function connect(conn, btn) {
+  const err = $('#ge'); err.textContent = ''; btn.disabled = true;
+  try {
+    const p = await call(conn, 'ping'); Object.assign(D.set, { conn, usageToken: p.usageToken, cals: p.calendars, mailCfg: p.config }); C.g = {};
+    for (const it of D.items) if (it.date) it.dirty = true; save(); syncState = ''; close(); toast('Đã kết nối Google.'); render(); refresh();
+  } catch (e) { err.textContent = e.message; btn.disabled = false; }
+}
+async function copy(t, msg) { try { await navigator.clipboard.writeText(t); toast(msg); } catch { sheet('Chép bằng tay', `<textarea rows="8" readonly>${h(t)}</textarea>`, d => d.querySelector('textarea').select()); } }
+const sure = (btn, txt) => { if (btn.dataset.ok) return true; btn.dataset.ok = 1; btn.textContent = txt; setTimeout(() => { delete btn.dataset.ok; if (btn.isConnected) btn.textContent = btn.dataset.old; }, 4000); return false; };
+
+// ---------- Nút bấm ----------
+const A = {
+  tab: go, settings, close, refresh: () => { toast('Đang cập nhật…'); refresh(true); }, setup, import: importSheet, weather: weatherSheet, claude: claudeSheet, mail: mailSheet, mailopen: mailOpen,
+  goto: s => { sel = s; mon = s.slice(0, 7); go('cal'); }, day: s => { sel = s; if (s.slice(0, 7) !== mon) { mon = s.slice(0, 7); loadMonth(mon).then(quiet, () => {}); } render(true); },
+  month: n => { const [y, m] = mon.split('-').map(Number); mon = iso(new Date(y, m - 1 + +n, 1)).slice(0, 7); sel = mon === today().slice(0, 7) ? today() : mon + '-01'; render(true); loadMonth(mon).then(quiet, e => toast(e.message)); },
+  new: s => edit({ kind: 'event', title: '', date: s }), newtask: () => edit({ kind: 'task', title: '', date: today() }), newnote: () => edit({ kind: 'note', title: '' }), edit: id => { const it = D.items.find(x => x.id === id); if (it) edit(it); },
+  finish: id => finish(D.items.find(x => x.id === id)), showdone: () => { showDone = !showDone; render(true); },
+  del: () => { const it = D.items.find(x => x.id === form.x.id); close(); if (it) mutate(() => drop(it), `Đã xóa “${it.title}”.`); },
+  gopen: a => { const [id, date] = a.split('|'), g = Object.values(C.g).flatMap(x => x.items).find(x => x.id === id && x.date === date); if (g) sheet('Lịch Google', `<h2>${h(g.title)}</h2><p style="margin:6px 0">${h(describe({ ...g, endDate: g.endDate !== g.date ? g.endDate : null }))}</p><p class="mute">Từ lịch: ${h(g.cal)}. Mục này sửa trong Google Calendar.</p>${/^https:\/\/www\.google\.com\/calendar\//.test(g.link || '') ? `<a class="btn" style="margin-top:12px" target="_blank" rel="noopener" href="${h(g.link)}">Mở Google Calendar</a>` : ''}`); },
+  say, prop: a => { const [i, j] = a.split(',').map(Number), p = D.chat[i].props[j]; if (!p.date && p.kind !== 'task' && p.kind !== 'note') return A.propedit(a); mutate(() => { const { saved, ...x } = p; add(x); p.saved = 1; }, 'Đã lưu.'); },
+  propedit: a => { const [i, j] = a.split(',').map(Number), p = D.chat[i].props[j]; edit({ ...p }, () => { p.saved = 1; }); },
+  pick: a => { const [i, id] = a.split(','), m = D.chat[+i], it = D.items.find(x => x.id === id); if (!m.picks) return; delete m.picks; reply(it ? applyOp(m.op, it) : 'Mục này không còn nữa.'); render(); },
+  importsave: () => { const l = [...document.querySelectorAll('#xo input:checked')].map(e => imp[e.dataset.i].item); if (!l.length) return toast('Chưa chọn mục nào.'); close(); mutate(() => l.forEach(x => add(x)), `Đã nhập ${l.length} mục.`); },
+  mailadd: id => { const m = C.mail.list.find(x => x.id === id), x = extract(`${m.subject} . ${m.snippet}`, new Date(m.at)); edit({ kind: 'event', title: m.subject, date: x.date, time: x.time, endTime: x.endTime, note: `Từ email: ${m.from}` }); },
+  mailai: async (id, b) => { const m = C.mail.list.find(x => x.id === id); b.disabled = true; $('#mo').innerHTML = '<p class="mute">Đang đọc thư…</p>'; try { const { text } = await call(D.set.conn, 'mailBody', { id }), a = await gemini(D.set.key, D.set.call, [{ role: 'user', parts: [{ text: `Tìm cuộc hẹn, hạn chót hoặc việc cần làm cho tôi trong email dưới đây và điền vào items. Reply là tóm tắt email trong hai câu.\n\n<email>\nNgày gửi: ${new Date(m.at).toLocaleString('vi-VN')}\nTừ: ${m.from}\nTiêu đề: ${m.subject}\n\n${text}\n</email>` }] }]); D.chat.push({ me: 1, text: `Đọc thư: ${m.subject}` }); close(); reply(a.reply || 'Đã đọc xong.', { ai: 1, props: a.items.map(fromAI).filter(x => x.title) }); go('chat'); } catch (e) { b.disabled = false; $('#mo').innerHTML = `<p class="err">${h(e.message)}</p>`; } },
+  usecode: (_, b) => { const c = readCode($('#code').value); if (!c) { $('#ge').textContent = 'Mã không đúng. Mã bắt đầu bằng DUYING. và phải chép đủ.'; return; } connect(c, b); },
+  connect: (_, b) => { const token = $('#tk').value.trim(), url = $('#ur').value.trim(); if (!checkUrl(url)) { $('#ge').textContent = 'URL phải có dạng https://script.google.com/macros/s/…/exec'; return; } if (!token) { $('#ge').textContent = 'Thiếu mã bí mật.'; return; } connect({ url, token }, b); },
+  copyphone: () => copy(makeCode(D.set.conn.url, D.set.conn.token), 'Đã chép mã kết nối.'), copypc: () => copy(makeCode(D.set.conn.url, D.set.usageToken, 'DUYINGPC'), 'Đã chép mã máy tính.'),
+  copyfile: async f => { try { await copy(await (await fetch(f)).text(), 'Đã chép. Sang trang Google và dán.'); } catch { toast('Không tải được file. Kiểm tra mạng.'); } },
+  disc: (_, b) => { b.dataset.old = 'Ngắt'; if (!sure(b, 'Bấm lần nữa để ngắt')) return; Object.assign(D.set, { conn: null, usageToken: '', mailCfg: null, cals: [] }); C.g = {}; C.mail = null; save(); saveC(); settings(); render(true); },
+  cals: () => sheet('Chọn lịch để đọc', `<p class="mute">Muốn thêm lịch Outlook hoặc iCloud: mở Google Calendar trên máy tính, chọn Lịch khác, Từ URL, rồi dán link chia sẻ của lịch đó.</p><section class="card" style="margin-top:10px">${D.set.cals.map(c => `<label class="ck"><input type="checkbox" value="${h(c.id)}" ${D.set.skip.includes(c.id) ? '' : 'checked'} ${c.own ? 'disabled' : ''}>${h(c.name)}</label>`).join('')}</section><button class="btn" style="width:100%" data-act="savecals">Lưu</button>`),
+  savecals: () => { D.set.skip = [...document.querySelectorAll('#sheet input[type=checkbox]:not(:checked)')].map(e => e.value); C.g = {}; save(); close(); refresh(true); },
+  savemail: async (_, b) => { b.disabled = true; try { const q = id => Math.min(23, Math.max(0, +$(id).value || 0)); D.set.mailCfg = await call(D.set.conn, 'config', { config: { alert: $('#m-al').checked, senders: $('#m-se').value.split('\n').map(x => x.trim()).filter(Boolean), keywords: $('#m-kw').value.split(',').map(x => x.trim()).filter(Boolean), quietFrom: q('#m-q1'), quietTo: q('#m-q2') } }); save(); toast('Đã lưu mục email.'); loadMail().then(quiet, () => {}); } catch (e) { toast(e.message); } b.disabled = false; },
+  savekey: async (_, b) => { const k = $('#key').value.trim(), o = $('#ke'); if (!k) { D.set.key = ''; save(); o.textContent = 'Đã xóa khóa.'; return; } b.disabled = true; o.textContent = 'Đang kiểm tra…'; try { await gemini(k, D.set.call, [{ role: 'user', parts: [{ text: 'Chào' }] }]); D.set.key = k; save(); o.textContent = 'Khóa dùng được, đã lưu.'; } catch (e) { o.textContent = e.message; } b.disabled = false; },
+  backup: async () => { const { key, conn, usageToken, cals, mailCfg, ...set } = D.set, f = new File([JSON.stringify({ app: 'du-ying', at: Date.now(), items: D.items, set })], `du-ying-${today()}.json`, { type: 'application/json' }); if (navigator.canShare?.({ files: [f] }) && /iPhone|iPad|Android/.test(navigator.userAgent)) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } } const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4); },
+  restore: () => { const f = $('#rf'); f.onchange = async () => { try { const j = JSON.parse(await f.files[0].text()); if (j.app !== 'du-ying' || !Array.isArray(j.items)) throw 0; const l = j.items.filter(x => /^[0-9a-f]{16}$/.test(x.id) && KIND[x.kind] && typeof x.title === 'string' && !D.items.some(y => y.id === x.id)); close(); mutate(() => l.forEach(x => { D.items.push(touch(x)); }), `Đã khôi phục ${l.length} mục.`); } catch { toast('File này không phải bản sao lưu của Du Ying.'); } }; f.click(); },
+  wipe: (_, b) => { b.dataset.old = 'Xóa hết'; if (!sure(b, 'Bấm lần nữa để xóa hết trên máy này')) return; localStorage.removeItem('dy'); localStorage.removeItem('dy.cache'); location.reload(); },
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) A[b.dataset.act](b.dataset.arg, b); else if (e.target === $('#sheet')) close(); });
+document.addEventListener('input', e => { if (e.target.id === 'noteq') { noteQ = e.target.value; $('#notes').innerHTML = notes(); } });
+
+// ---------- Nhắc khi app đang mở ----------
+function alarm() {
+  const n = new Date(), t = iso(n);
+  for (const a of agenda(t, addDays(t, 1))) {
+    if (!a.it || !a.time) continue; const at = parseISO(a.date); at.setHours(+a.time.slice(0, 2), +a.time.slice(3));
+    for (const r of a.it.remind?.length ? a.it.remind : [a.kind === 'task' ? D.set.remindTask : D.set.remindEvent]) {
+      const due = at - r * 6e4, k = a.it.id + due; if (due > n || n - due > 12e4 || D.fired[k]) continue;
+      D.fired[k] = +n; for (const x in D.fired) if (n - D.fired[x] > 864e5) delete D.fired[x]; save();
+      toast(`🔔 ${a.time} ${a.title}`); navigator.vibrate?.(300);
+    }
+  }
+}
+
+// ---------- Khởi động ----------
+$('#composer').innerHTML = `<div class="chips">${['Hôm nay có lịch gì', 'Tuần sau có lịch gì', 'Có email gấp không', 'Thời tiết ngày mai', 'Sắp tới sinh nhật ai', 'Claude còn bao nhiêu'].map(x => `<button data-act="say" data-arg="${x}">${x}</button>`).join('')}</div><form class="say"><input id="say" placeholder="Nhắn Du Ying…" aria-label="Nhắn Du Ying" enterkeyhint="send" autocomplete="off"><button type="button" class="btn alt" id="mic" aria-label="Nói">${ic('mic')}</button><button class="btn" aria-label="Gửi">${ic('send')}</button></form>`;
+$('#composer form').onsubmit = e => { e.preventDefault(); const i = $('#say'), t = i.value; if (busy) return; i.value = ''; say(t); };
+$('#mic').onclick = listen;
+let last = today();
+render(); refresh(); setInterval(() => { alarm(); if (last !== today()) { last = sel = today(); mon = last.slice(0, 7); quiet(); } }, 2e4);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+addEventListener('online', () => refresh());
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
