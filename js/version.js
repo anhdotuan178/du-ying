@@ -1,6 +1,7 @@
-export const VERSION = '1.2.1';
+export const VERSION = '1.3.0';
 // Mới nhất ở trên. Mỗi bản vài dòng, viết cho người dùng.
 export const CHANGES = [
+  ['1.3.0', ['Nút Mở Outlook ở tab Hôm nay. Du Ying không đọc thư Outlook']],
   ['1.2.1', ['Nghe đúng hơn các từ về giỗ, ngày âm, lịch; tự thử lại khi Gemini bận']],
   ['1.2.0', ['Trả lời bằng cả chữ và giọng nói tự nhiên', 'Chọn giọng: CIT Voice trên máy tính, Gemini trên đám mây, hoặc giọng của máy', 'Trò chuyện hai chiều: nói chen để ngắt lời, đồng ý hoặc chọn mục bằng lời', 'Micrô bắt đầu nhanh hơn, không mất chữ đầu, chép lời nhanh hơn']],
   ['1.1.0', ['Sửa micrô trên iPhone: app tự thu tiếng rồi nhờ Gemini chép lời', 'Trò chuyện bằng giọng nói', 'Dán tin, xả việc, chụp giấy mời', 'Giao ban, tổng kết tuần, xếp việc vào giờ trống', 'Danh sách lịch sắp tới, xuất .ics, che nội dung, chọn nền sáng hoặc tối', 'Góp ý và tự báo lỗi']],
