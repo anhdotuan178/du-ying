@@ -5,7 +5,7 @@ import { readFile, rowsToItems } from './excel.js';
 import { call, makeCode, readCode, checkUrl, pushAll, toEntries } from './sync.js';
 import { ask as gemini, transcribe, imagePart } from './ai.js';
 import { canRecord, wake, record, openMic, speak, speaking, hush, citVoices, checkCit, GEMINI_VOICES } from './voice.js';
-import { mask, timeClash, planSlots, toIcs, yesNo, pickNo, isEcho } from './extra.js';
+import { mask, timeClash, planSlots, toIcs, yesNo, pickNo, isEcho, photoRows } from './extra.js';
 import { VERSION, CHANGES } from './version.js';
 import { sky, findPlace, forecast } from './weather.js';
 
@@ -160,12 +160,12 @@ const V = {
     ${soon.length ? `<section class="card"><h2>Sinh nhật, giỗ sắp tới</h2>${soon.map(a => row({ ...a, time: a.date.slice(8) + '/' + a.date.slice(5, 7), endTime: null, place: `còn ${diffDays(t, a.date)} ngày, âm ${lunarTxt(a.date)}` })).join('')}</section>` : ''}`;
   },
   chat() {
-    return `<div class="chips tools"><button data-act="talk"><b>Trò chuyện</b></button><button data-act="dump">Dán tin, xả việc</button><button data-act="photo">Chụp giấy mời</button><button data-act="brief">Giao ban</button><button data-act="week">Tổng kết tuần</button></div>` + (D.chat.length ? D.chat : [{ text: `Chào ${D.set.call}, Du Ying đây. ${D.set.call[0].toUpperCase() + D.set.call.slice(1)} cứ nói như nhắn tin, ví dụ:\n\n“Mai 9h họp với Lan”\n“20 phút nữa nhắc tôi tắt bếp”\n“Giỗ ông nội 10 tháng 3”\n“Tuần sau có lịch gì”` }]).map((m, i) => `<div class="msg ${m.me ? 'me' : 'ai'}">${h(m.text)}${(m.props || []).map((p, j) => `<div class="prop"><b>${h(KIND[p.kind])}: ${h(p.title)}</b><br><span class="mute">${h(describe(p) || 'Chưa có ngày')}</span><div class="row">${p.saved ? '<span class="tag">Đã lưu</span>' : `<button class="btn sm" data-act="prop" data-arg="${i},${j}">Lưu</button><button class="btn sm alt" data-act="propedit" data-arg="${i},${j}">Sửa</button>`}</div></div>`).join('')}${(m.props || []).filter(p => !p.saved).length > 1 ? `<div class="row"><button class="btn sm" data-act="propall" data-arg="${i}">Lưu tất cả</button></div>` : ''}${m.picks ? `<div class="row">${m.picks.map(p => `<button class="btn sm alt" data-act="pick" data-arg="${i},${p.id}">${h(p.label)}</button>`).join('')}</div>` : ''}${!m.me && D.chat.length ? `<div class="acts"><button data-act="mcopy" data-arg="${i}">Chép</button><button data-act="mread" data-arg="${i}">Đọc</button><button data-act="mnote" data-arg="${i}">Lưu ghi chú</button><button data-act="mbad" data-arg="${i}">Báo sai</button></div>` : ''}</div>`).join('') + (busy ? '<div class="msg ai mute">Đang nghĩ…</div>' : '');
+    return `<div class="chips tools"><button data-act="talk"><b>Trò chuyện</b></button><button data-act="dump">Dán tin, xả việc</button><button data-act="photo">Lịch từ ảnh</button><button data-act="brief">Giao ban</button><button data-act="week">Tổng kết tuần</button></div>` + (D.chat.length ? D.chat : [{ text: `Chào ${D.set.call}, Du Ying đây. ${D.set.call[0].toUpperCase() + D.set.call.slice(1)} cứ nói như nhắn tin, ví dụ:\n\n“Mai 9h họp với Lan”\n“20 phút nữa nhắc tôi tắt bếp”\n“Giỗ ông nội 10 tháng 3”\n“Tuần sau có lịch gì”` }]).map((m, i) => `<div class="msg ${m.me ? 'me' : 'ai'}">${h(m.text)}${(m.props || []).map((p, j) => `<div class="prop"><b>${h(KIND[p.kind])}: ${h(p.title)}</b><br><span class="mute">${h(describe(p) || 'Chưa có ngày')}</span><div class="row">${p.saved ? '<span class="tag">Đã lưu</span>' : `<button class="btn sm" data-act="prop" data-arg="${i},${j}">Lưu</button><button class="btn sm alt" data-act="propedit" data-arg="${i},${j}">Sửa</button>`}</div></div>`).join('')}${(m.props || []).filter(p => !p.saved).length > 1 ? `<div class="row"><button class="btn sm" data-act="propall" data-arg="${i}">Lưu tất cả</button></div>` : ''}${m.picks ? `<div class="row">${m.picks.map(p => `<button class="btn sm alt" data-act="pick" data-arg="${i},${p.id}">${h(p.label)}</button>`).join('')}</div>` : ''}${!m.me && D.chat.length ? `<div class="acts"><button data-act="mcopy" data-arg="${i}">Chép</button><button data-act="mread" data-arg="${i}">Đọc</button><button data-act="mnote" data-arg="${i}">Lưu ghi chú</button><button data-act="mbad" data-arg="${i}">Báo sai</button></div>` : ''}</div>`).join('') + (busy ? '<div class="msg ai mute">Đang nghĩ…</div>' : '');
   },
   cal() {
     const sw = `<div class="seg"><button data-act="calmode" data-arg="" ${calList ? '' : 'aria-pressed="true"'}>Tháng</button><button data-act="calmode" data-arg="1" ${calList ? 'aria-pressed="true"' : ''}>Sắp tới</button></div>`;
     const tools = `<div class="row" style="margin-top:8px"><button class="btn alt sm" data-act="plan">Xếp việc vào giờ trống</button><button class="btn alt sm" data-act="ics">Xuất .ics</button></div>`;
-    if (calList) { const t = today(), l = agenda(t, addDays(t, 30)); let d = ''; return `${sw}${l.length ? l.map((a, i) => { const nd = a.date !== d; d = a.date; const end = l[i + 1]?.date !== d; return `${nd ? `<div class="day-h">${nice(d)}<span class="mute">Âm ${lunarTxt(d)}</span></div><section class="card">` : ''}${row(a)}${end ? '</section>' : ''}`; }).join('') : '<p class="mute" style="padding:24px 0">30 ngày tới chưa có gì.</p>'}<div class="row"><button class="btn grow" data-act="new" data-arg="${t}">Thêm lịch</button><button class="btn alt" data-act="import">Nhập Excel</button></div>${tools}`; }
+    if (calList) { const t = today(), l = agenda(t, addDays(t, 30)); let d = ''; return `${sw}${l.length ? l.map((a, i) => { const nd = a.date !== d; d = a.date; const end = l[i + 1]?.date !== d; return `${nd ? `<div class="day-h">${nice(d)}<span class="mute">Âm ${lunarTxt(d)}</span></div><section class="card">` : ''}${row(a)}${end ? '</section>' : ''}`; }).join('') : '<p class="mute" style="padding:24px 0">30 ngày tới chưa có gì.</p>'}<div class="row"><button class="btn grow" data-act="new" data-arg="${t}">Thêm lịch</button><button class="btn alt" data-act="import">Nhập Excel</button><button class="btn alt" data-act="photo">Từ ảnh</button></div>${tools}`; }
     const [y, m] = mon.split('-').map(Number), start = addDays(mon + '-01', -((new Date(y, m - 1, 1).getDay() + 6) % 7)), end = addDays(start, 41), all = agenda(start, end), has = new Set(all.map(a => a.date));
     let cells = ''; for (let i = 0; i < 42; i++) {
       const s = addDays(start, i); if (i === 35 && s.slice(0, 7) !== mon) break;
@@ -175,7 +175,7 @@ const V = {
     return `${sw}<section class="card"><div class="head">${ib('month', 'left', 'Tháng trước', -1)}<h2 style="font-size:17px">Tháng ${m}, ${y}</h2>${ib('month', 'right', 'Tháng sau', 1)}</div><div class="mon">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<small>${x}</small>`).join('')}${cells}</div></section>
     <div class="day-h">${nice(sel)}<span class="mute">Âm ${l.d}/${l.m}${l.leap ? ' nhuận' : ''}, ngày ${dayName(+sel.slice(8), +sel.slice(5, 7), +sel.slice(0, 4))}</span></div>
     <section class="card">${list.length ? list.map(row).join('') : '<p class="mute">Ngày này còn trống.</p>'}</section>
-    <div class="row"><button class="btn grow" data-act="new" data-arg="${sel}">Thêm vào ngày này</button><button class="btn alt" data-act="import">Nhập Excel</button></div>${tools}`;
+    <div class="row"><button class="btn grow" data-act="new" data-arg="${sel}">Thêm vào ngày này</button><button class="btn alt" data-act="import">Nhập Excel</button><button class="btn alt" data-act="photo">Từ ảnh</button></div>${tools}`;
   },
   task() {
     const t = today(), all = D.items.filter(x => x.kind === 'task'), open = all.filter(x => !x.done).map(x => [nextDue(x, t), x]).sort((a, b) => (a[0] || '9').localeCompare(b[0] || '9') || (a[1].time || '').localeCompare(b[1].time || ''));
@@ -399,12 +399,27 @@ function dump() {
     mb.onclick = async () => { if (r) return r.stop(); if (!D.set.key || !canRecord()) { tx.focus(); st.textContent = 'Bấm micrô trên bàn phím để đọc.'; return; } r = record(undefined, 2); mb.textContent = 'Xong'; st.textContent = 'Đang nghe…'; d.addEventListener('close', () => r?.cancel(), { once: true }); try { const w = await r.done; st.textContent = 'Đang chép lời…'; const t = w ? await transcribe(D.set.key, w) : ''; tx.value = [tx.value.trim(), t].filter(Boolean).join('. '); st.textContent = t ? 'Bấm Đọc để nói tiếp.' : 'Không nghe thấy tiếng nói.'; } catch (e) { bug(e, 'dump'); st.textContent = e.message; } r = null; mb.textContent = 'Đọc'; };
   });
 }
+const shrink = async file => { const url = URL.createObjectURL(file); try { const im = new Image(); im.src = url; await im.decode(); const k = Math.min(1, 2200 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = im.width * k; c.height = im.height * k; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); return await new Promise(o => c.toBlob(o, 'image/jpeg', 0.9)); } finally { URL.revokeObjectURL(url); } };
+const PHOTO = `${SORT} Nội dung nằm trong ảnh: có thể là tờ lịch tháng, thời khóa biểu, giấy mời hay ảnh chụp màn hình.
+- Tờ lịch dạng ô: đọc lần lượt từng ô theo số ngày in trong ô, lấy tháng và năm ở tiêu đề. Ô có nhiều dòng đánh số thì mỗi số là một mục; dòng không có số là phần tiếp của dòng trên. Ô mờ thuộc tháng trước hay tháng sau thì tính đúng tháng đó.
+- date là ngày dương YYYY-MM-DD. Ảnh không ghi năm thì chọn năm gần nhất sắp tới. Không rõ ngày thì để trống.
+- Bỏ số thứ tự ở đầu title. Giữ nguyên từ ngữ, tên riêng và chữ viết tắt; chỉ sửa dấu tiếng Việt bị cắt mất hoặc mờ khi nghĩa rõ ràng, ví dụ "Day" ở lịch giảng dạy là "Dạy", "Dư giờ" là "Dự giờ".
+- Lịch học, dạy, họp, thi là event. Không ghi giờ thì để trống time, đừng đoán từ chữ "buổi sáng" hay "cả ngày".
+- Bỏ qua ngày lễ do ứng dụng lịch in sẵn, quảng cáo, hình nền.`;
 function photo() {
   if (!D.set.key) { toast('Cần khóa Gemini trong Cài đặt.'); return; }
-  const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.onchange = async () => {
-    if (!f.files[0]) return; const url = URL.createObjectURL(f.files[0]);
-    try { const im = new Image(); im.src = url; await im.decode(); const k = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = im.width * k; c.height = im.height * k; c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); const b = await new Promise(o => c.toBlob(o, 'image/jpeg', 0.85)); await sort([await imagePart(b), { text: SORT + ' Nội dung nằm trong ảnh.' }], '[Ảnh giấy mời]'); } catch (e) { bug(e, 'photo'); toast('Không đọc được ảnh này.'); } finally { URL.revokeObjectURL(url); }
-  }; f.click();
+  sheet('Nhập lịch từ ảnh', `<p>Chụp hoặc chọn ảnh tờ lịch, thời khóa biểu, giấy mời. Bạn xem lại rồi mới lưu.</p><p class="mute" style="margin-top:6px">Ảnh được gửi cho Google Gemini để đọc. Đừng dùng với ảnh mật.</p><label style="margin-top:10px">Chọn ảnh (tối đa 5)<input type="file" id="pf" accept="image/*" multiple style="display:block;margin-top:8px"></label><div id="xo" role="status"></div>`, d => {
+    d.querySelector('#pf').onchange = async e => {
+      const o = d.querySelector('#xo'), files = [...e.target.files].slice(0, 5); if (!files.length) return;
+      e.target.disabled = true; o.innerHTML = '<p class="mute">Đang đọc ảnh, có thể mất nửa phút…</p>';
+      try {
+        const parts = []; for (const f of files) parts.push(await imagePart(await shrink(f).catch(() => { throw new Error(`Không mở được ảnh "${f.name}".`); })));
+        const a = await gemini(D.set.key, D.set.call, [{ role: 'user', parts: [...parts, { text: PHOTO }] }]);
+        imp = photoRows(a.items.map(fromAI), D.items, today());
+        if (imp.length) preview(o); else o.innerHTML = `<p class="mute">${h(a.reply || 'Không thấy lịch hay việc nào trong ảnh.')}</p>`;
+      } catch (err) { bug(err, 'photo'); imp = []; o.innerHTML = `<p class="err">${h(err.message)}</p>`; } finally { e.target.disabled = false; e.target.value = ''; }
+    };
+  });
 }
 async function giveFile(f) { if (IOS && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); return; } catch (e) { if (e.name === 'AbortError') return; } } const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1e4); }
 const theme = () => { if (D.set.theme) document.documentElement.dataset.theme = D.set.theme; else delete document.documentElement.dataset.theme; };
@@ -459,13 +474,16 @@ function submit(f) {
   close(); mutate(() => { if (it) touch(it, o); else add(o); after?.(); }, c.length ? `Đã lưu. Trùng giờ với ${c[0].title}` : 'Đã lưu.');
 }
 const TPL = 'mau-nhap-lich.xlsx'; let imp = [];
+function preview(o) {
+  const bad = imp.filter(x => x.error), n = imp.filter(x => x.item && !x.dup && !x.past).length;
+  o.innerHTML = `<p style="margin:10px 0"><b>${imp.length} mục</b>: ${n} sẽ lưu${bad.length ? `, ${bad.length} lỗi` : ''}${imp.some(x => x.dup) ? `, ${imp.filter(x => x.dup).length} trùng` : ''}${imp.some(x => x.past) ? `, ${imp.filter(x => x.past).length} đã qua` : ''}.</p><section class="card">${imp.map((x, i) => `<${x.photo ? 'div' : 'label'} class="ck" style="${x.photo ? 'display:flex;gap:10px;' : ''}align-items:flex-start;padding:8px 0;font-weight:400"><input type="checkbox" data-i="${i}" ${x.photo ? `aria-label="Chọn ${h(x.item.title)}" style="width:22px;height:22px;margin-top:11px;flex:none;accent-color:var(--jade)"` : ''} ${x.error ? 'disabled' : x.dup || x.past ? '' : 'checked'}><span${x.photo ? ' style="flex:1;min-width:0"' : ''}>${x.photo ? `<input data-t="${i}" value="${h(x.item.title)}" maxlength="200" aria-label="Tên mục" style="margin:0 0 4px">` : `<b>${h(x.item?.title || x.title || 'Không tên')}</b><br>`}<span class="mute ${x.error ? 'late' : ''}">${x.row ? `Dòng ${x.row}: ` : ''}${h(x.error || [KIND[x.item.kind], describe(x.item), x.dup && 'đã có', x.past && 'đã qua'].filter(Boolean).join(', '))}</span></span></${x.photo ? 'div' : 'label'}>`).join('')}</section><button class="btn" style="width:100%" data-act="importsave">Lưu các mục đã chọn</button>`;
+}
 function importSheet() {
   sheet('Nhập từ Excel', `<p>File cần hai cột <b>Tên</b> và <b>Ngày</b>. Các cột khác có cũng được. File được đọc ngay trên máy.</p><p style="margin:10px 0"><a href="${TPL}" download>Tải file mẫu</a></p><label>Chọn file .xlsx hoặc .csv<input type="file" id="xf" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" style="display:block;margin-top:8px"></label><div id="xo"></div>`, d => {
     d.querySelector('#xf').onchange = async e => {
       const o = d.querySelector('#xo'), file = e.target.files[0]; if (!file) return; o.innerHTML = '<p class="mute">Đang đọc…</p>';
       try { imp = rowsToItems(await readFile(file), D.items); } catch (err) { imp = []; o.innerHTML = `<p class="err">${h(err.message)}</p>`; return; }
-      const bad = imp.filter(x => x.error), n = imp.filter(x => x.item && !x.dup && !x.past).length;
-      o.innerHTML = `<p style="margin:10px 0"><b>${imp.length} dòng</b>: ${n} sẽ lưu${bad.length ? `, ${bad.length} lỗi` : ''}${imp.some(x => x.dup) ? `, ${imp.filter(x => x.dup).length} trùng` : ''}${imp.some(x => x.past) ? `, ${imp.filter(x => x.past).length} đã qua` : ''}.</p><section class="card">${imp.map((x, i) => `<label class="ck" style="align-items:flex-start;padding:8px 0;font-weight:400"><input type="checkbox" data-i="${i}" ${x.error ? 'disabled' : x.dup || x.past ? '' : 'checked'}><span><b>${h(x.item?.title || x.title || 'Không tên')}</b><br><span class="mute ${x.error ? 'late' : ''}">Dòng ${x.row}: ${h(x.error || [KIND[x.item.kind], describe(x.item), x.dup && 'đã có', x.past && 'đã qua'].filter(Boolean).join(', '))}</span></span></label>`).join('')}</section><button class="btn" style="width:100%" data-act="importsave">Lưu các mục đã chọn</button>`;
+      preview(o);
     };
   });
 }
@@ -548,7 +566,7 @@ const A = {
   say, prop: a => { const [i, j] = a.split(',').map(Number), p = D.chat[i].props[j]; if (!p.date && p.kind !== 'task' && p.kind !== 'note') return A.propedit(a); mutate(() => { const { saved, ...x } = p; add(x); p.saved = 1; }, 'Đã lưu.'); },
   propedit: a => { const [i, j] = a.split(',').map(Number), p = D.chat[i].props[j]; edit({ ...p }, () => { p.saved = 1; }); },
   pick: a => { const [i, id] = a.split(','), m = D.chat[+i], it = D.items.find(x => x.id === id); if (!m.picks) return; delete m.picks; reply(it ? applyOp(m.op, it) : 'Mục này không còn nữa.'); render(); },
-  importsave: () => { const l = [...document.querySelectorAll('#xo input:checked')].map(e => imp[e.dataset.i].item); if (!l.length) return toast('Chưa chọn mục nào.'); close(); mutate(() => l.forEach(x => add(x)), `Đã nhập ${l.length} mục.`); },
+  importsave: () => { document.querySelectorAll('#xo [data-t]').forEach(e => { const v = e.value.trim(); if (v) imp[e.dataset.t].item.title = v; }); const l = [...document.querySelectorAll('#xo input:checked')].map(e => imp[e.dataset.i].item); if (!l.length) return toast('Chưa chọn mục nào.'); close(); mutate(() => l.forEach(x => add(x)), `Đã nhập ${l.length} mục.`); },
   mailadd: id => { const m = C.mail.list.find(x => x.id === id), x = extract(`${m.subject} . ${m.snippet}`, new Date(m.at)); edit({ kind: 'event', title: m.subject, date: x.date, time: x.time, endTime: x.endTime, note: `Từ email: ${m.from}` }); },
   mailai: async (id, b) => { const m = C.mail.list.find(x => x.id === id); b.disabled = true; $('#mo').innerHTML = '<p class="mute">Đang đọc thư…</p>'; try { const { text } = await call(D.set.conn, 'mailBody', { id }), a = await gemini(D.set.key, D.set.call, [{ role: 'user', parts: [{ text: `Tìm cuộc hẹn, hạn chót hoặc việc cần làm cho tôi trong email dưới đây và điền vào items. Reply là tóm tắt email trong hai câu.\n\n<email>\nNgày gửi: ${new Date(m.at).toLocaleString('vi-VN')}\nTừ: ${m.from}\nTiêu đề: ${m.subject}\n\n${text}\n</email>` }] }]); D.chat.push({ me: 1, text: `Đọc thư: ${m.subject}` }); close(); reply(a.reply || 'Đã đọc xong.', { ai: 1, props: a.items.map(fromAI).filter(x => x.title) }); go('chat'); } catch (e) { b.disabled = false; $('#mo').innerHTML = `<p class="err">${h(e.message)}</p>`; } },
   usecode: (_, b) => { const c = readCode($('#code').value); if (!c) { $('#ge').textContent = 'Mã không đúng. Mã bắt đầu bằng DUYING. và phải chép đủ.'; return; } connect(c, b); },

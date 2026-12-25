@@ -1,4 +1,5 @@
 // Các hàm thuần, kiểm thử được bằng Node.
+import { keyOf } from './excel.js';
 import { fold } from './parse.js';
 import { addDays, pad, parseISO } from './dates.js';
 
@@ -64,3 +65,13 @@ export function pickNo(t, n) {
 }
 /** Micrô nghe nhầm tiếng loa: phần lớn từ nghe được nằm trong câu app vừa đọc. */
 export function isEcho(heard, said) { const a = fold(heard).match(/[a-z0-9]+/g) || [], b = new Set(fold(said).match(/[a-z0-9]+/g) || []); return a.length >= 3 && a.filter(x => b.has(x)).length / a.length > 0.85; }
+
+/** Mục đọc từ ảnh → danh sách xem trước: xếp theo ngày, đánh dấu trùng, đã qua, thiếu ngày. */
+export function photoRows(items, existing, today) {
+  const seen = new Set(existing.map(keyOf));
+  return items.filter(x => x.title).sort((a, b) => (a.date || '9').localeCompare(b.date || '9') || (a.time || '').localeCompare(b.time || '')).map(item => {
+    if (!item.date && item.kind !== 'note' && item.kind !== 'task') return { title: item.title, error: 'Không rõ ngày trong ảnh' };
+    const k = keyOf(item), dup = seen.has(k); seen.add(k);
+    return { item, photo: true, dup, past: item.kind !== 'note' && item.repeat === 'none' && !!item.date && (item.endDate || item.date) < today };
+  });
+}

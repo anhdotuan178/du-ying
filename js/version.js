@@ -1,6 +1,7 @@
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 // Mới nhất ở trên. Mỗi bản vài dòng, viết cho người dùng.
 export const CHANGES = [
+  ['1.4.0', ['Nhập lịch từ ảnh: chụp tờ lịch tháng, thời khóa biểu, giấy mời; xem lại, sửa tên rồi lưu cả loạt']],
   ['1.3.0', ['Nút Mở Outlook ở tab Hôm nay. Du Ying không đọc thư Outlook']],
   ['1.2.1', ['Nghe đúng hơn các từ về giỗ, ngày âm, lịch; tự thử lại khi Gemini bận']],
   ['1.2.0', ['Trả lời bằng cả chữ và giọng nói tự nhiên', 'Chọn giọng: CIT Voice trên máy tính, Gemini trên đám mây, hoặc giọng của máy', 'Trò chuyện hai chiều: nói chen để ngắt lời, đồng ý hoặc chọn mục bằng lời', 'Micrô bắt đầu nhanh hơn, không mất chữ đầu, chép lời nhanh hơn']],
