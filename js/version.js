@@ -1,6 +1,7 @@
-export const VERSION = '1.4.2';
+export const VERSION = '1.4.3';
 // Mới nhất ở trên. Mỗi bản vài dòng, viết cho người dùng.
 export const CHANGES = [
+  ['1.4.3', ['Lịch nhiều ngày có giờ được nhắc đủ từng ngày, cả trên Google Calendar']],
   ['1.4.2', ['Trò chuyện liền mạch hơn: Gemini thấy cả lời xác nhận của Du Ying. Nội dung email và lịch đọc ra vẫn không gửi']],
   ['1.4.1', ['Hiểu lịch nhiều ngày: “12+13/3”, “12 và 13/3”, “12/3 đến 13/3/2027”', 'Nói tiếp về mục vừa nhắc: “sự kiện này 2 ngày”, “lịch này lúc 9 giờ”']],
   ['1.4.0', ['Nhập lịch từ ảnh: chụp tờ lịch tháng, thời khóa biểu, giấy mời; xem lại, sửa tên rồi lưu cả loạt']],

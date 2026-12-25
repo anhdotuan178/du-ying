@@ -59,6 +59,7 @@ ask('Giá vàng hôm nay?', { type: 'unknown' });
 // Nhiều ngày liền nhau, không cần nói "từ ... đến ..."
 const two = { type: 'add', kind: 'event', title: 'Tiệc tân gia chị Hoa', date: '2027-03-12', endDate: '2027-03-13', time: null };
 for (const s of ['Ngày 12+13/3/2027 là tiệc tân gia chị Hoa', 'Ngày 12 và 13/3 tiệc tân gia chị Hoa', '12-13/3 tiệc tân gia chị Hoa', 'ngày 12, 13/3/2027 tiệc tân gia chị Hoa', '12 đến 13/3/2027 tiệc tân gia chị Hoa', '12/3 và 13/3 tiệc tân gia chị Hoa', 'Tiệc tân gia chị Hoa là ngày 12 và 13 tháng 3', 'từ 12/3/2027 đến 13/3/2027 tiệc tân gia chị Hoa', 'từ 12 đến 13/3/2027 tiệc tân gia chị Hoa']) add(s, two);
+add('Họp 9h ngày 12 và 13/3', { title: 'Họp', date: '2027-03-12', endDate: '2027-03-13', time: '09:00' });
 add('Đi Huế 30/12 đến 2/1', { title: 'Đi Huế', date: '2026-12-30', endDate: '2027-01-02' });
 add('Tiệc tân gia chị Hoa 20 và 21/12 âm lịch', { title: 'Tiệc tân gia chị Hoa', date: '2027-01-27', endDate: '2027-01-28' });
 add('Họp tổ 3, 4/1 lúc 9h', { title: 'Họp tổ 3', date: '2027-01-04', endDate: undefined, time: '09:00' });

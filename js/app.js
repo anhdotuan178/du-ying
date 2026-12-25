@@ -1,5 +1,5 @@
 import { parse, fold, extract, cleanTitle, follow } from './parse.js';
-import { iso, hm, pad, addDays, diffDays, parseISO, lunarOf, dowName, dmy, nice, nextLunar, occurrences, nextDue, valid } from './dates.js';
+import { iso, hm, pad, addDays, diffDays, parseISO, lunarOf, dowName, dmy, nice, nextLunar, occurrences, nextDue, valid, perDay } from './dates.js';
 import { yearName, dayName, lunarMonthName } from './lunar.js';
 import { readFile, rowsToItems } from './excel.js';
 import { call, makeCode, readCode, checkUrl, pushAll, toEntries } from './sync.js';
@@ -38,7 +38,7 @@ function toast(text, undoable) {
 const KIND = { event: 'Lịch', task: 'Việc', birthday: 'Sinh nhật', gio: 'Giỗ', note: 'Ghi chú' }, EMO = { birthday: '🎂 ', gio: '🕯️ ' };
 const REP = { none: 'Không lặp', daily: 'Hằng ngày', weekly: 'Hằng tuần', monthly: 'Hằng tháng', yearly: 'Hằng năm' };
 const lunarTxt = s => { const l = lunarOf(s); return `${l.d}/${l.m}${l.leap ? ' nhuận' : ''}`; };
-const describe = it => [it.date && nice(it.date) + (it.endDate ? ` đến ${nice(it.endDate).toLowerCase()}` : ''), it.time && it.time + (it.endTime ? '–' + it.endTime : ''), it.repeat && it.repeat !== 'none' && REP[it.repeat].toLowerCase(), it.lunar && `âm lịch ${it.lunar.m ? it.lunar.d + '/' + it.lunar.m : 'ngày ' + it.lunar.d}`, it.place].filter(Boolean).join(', ');
+const describe = it => [it.date && nice(it.date) + (it.endDate ? ` đến ${nice(it.endDate).toLowerCase()}` : ''), it.time && it.time + (it.endTime ? '–' + it.endTime : '') + (perDay(it) ? ' mỗi ngày' : ''), it.repeat && it.repeat !== 'none' && REP[it.repeat].toLowerCase(), it.lunar && `âm lịch ${it.lunar.m ? it.lunar.d + '/' + it.lunar.m : 'ngày ' + it.lunar.d}`, it.place].filter(Boolean).join(', ');
 
 // ---------- Sửa dữ liệu, hoàn tác ----------
 function mutate(fn, msg) {
@@ -121,7 +121,7 @@ function agenda(from, to) {
     for (const s of occurrences(it, from, to)) {
       if (it.kind === 'task' && it.doneThrough && s <= it.doneThrough) continue;
       const n = it.endDate ? diffDays(it.date, it.endDate) : 0;
-      for (let i = 0; i <= n; i++) { const d = addDays(s, i); if (d >= from && d <= to) out.push({ date: d, time: i ? null : it.time, endTime: it.endTime, title: (EMO[it.kind] || '') + it.title, kind: it.kind, place: it.place, it, age: it.year && it.kind === 'birthday' ? +s.slice(0, 4) - it.year : null }); }
+      for (let i = 0; i <= n; i++) { const d = addDays(s, i); if (d >= from && d <= to) out.push({ date: d, time: i && !perDay(it) ? null : it.time, endTime: it.endTime, title: (EMO[it.kind] || '') + it.title, kind: it.kind, place: it.place, it, age: it.year && it.kind === 'birthday' ? +s.slice(0, 4) - it.year : null }); }
     }
   }
   const seen = new Set();
@@ -133,7 +133,7 @@ function agenda(from, to) {
   return out.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || '') || a.title.localeCompare(b.title, 'vi'));
 }
 const overdue = () => D.items.filter(x => x.kind === 'task' && !x.done && x.date && nextDue(x, today()) < today()).sort((a, b) => a.date.localeCompare(b.date));
-const clash = it => (it.time && it.kind === 'event' ? agenda(it.date, it.date).filter(a => a.time && a.kind === 'event' && a.it?.id !== it.id && a.time < (it.endTime || plusHour(it.time)) && (a.endTime || plusHour(a.time)) > it.time) : []);
+const clash = it => (it.time && it.kind === 'event' ? agenda(it.date, perDay(it) ? it.endDate : it.date).filter(a => a.time && a.kind === 'event' && a.it?.id !== it.id && a.time < (it.endTime || plusHour(it.time)) && (a.endTime || plusHour(a.time)) > it.time) : []);
 const plusHour = t => `${pad(Math.min(23, +t.slice(0, 2) + 1))}${t.slice(2)}`;
 
 // ---------- Màn hình ----------

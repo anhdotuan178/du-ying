@@ -43,6 +43,8 @@ export function occurrences(it, from, to) {
   }
   return out;
 }
+/** Lịch nhiều ngày có giờ: diễn ra vào giờ đó mỗi ngày. Giờ kết thúc sớm hơn giờ bắt đầu là đi qua đêm, giữ một mạch. */
+export const perDay = it => !!(it.kind === 'event' && it.time && it.endDate && (it.repeat || 'none') === 'none' && !(it.endTime && it.endTime <= it.time) && diffDays(it.date, it.endDate) <= 31);
 /** Hạn kế tiếp chưa xong của một việc. */
 export function nextDue(it, today) {
   if (!it.date) return null;

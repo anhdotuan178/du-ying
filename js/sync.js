@@ -1,5 +1,5 @@
 // Nối với Apps Script của người dùng và đổi mục trong app thành sự kiện Google Calendar.
-import { addDays, occurrences, iso, parseISO, pad } from './dates.js';
+import { addDays, occurrences, iso, parseISO, pad, perDay } from './dates.js';
 
 const b64 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))), unb64 = s => new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0)));
 export const makeCode = (url, token, kind = 'DUYING') => `${kind}.${b64(JSON.stringify([url, token]))}`;
@@ -33,6 +33,7 @@ export function toEntries(it, set, today) {
   if (allDay) mins = mins.map(x => (Math.max(1, Math.round(x / 1440)) - 1) * 1440 + 240); // 20:00 tối hôm trước
   const reminders = { useDefault: false, overrides: [...new Set(mins)].filter(x => x >= 0 && x <= 40320).slice(0, 5).map(minutes => ({ method: 'popup', minutes })) };
   const icon = { birthday: '🎂 ', gio: '🕯️ ', task: '☑️ ' }[it.kind] || '';
+  if (perDay(it)) { const { endDate, ...x } = it, out = []; for (let d = it.date, i = 0; d <= endDate; d = addDays(d, 1), i++) out.push(...toEntries({ ...x, date: d }, set, today).map(v => (i ? { ...v, id: `${v.id}d${i}` } : v))); return out; }
   const span = it.endDate ? Math.round((parseISO(it.endDate) - parseISO(it.date)) / 864e5) : 0;
   const lunar = it.lunar && ['yearly', 'monthly'].includes(it.repeat);
   const dates = lunar ? occurrences(it, it.date > today ? it.date : today, addDays(today, it.repeat === 'yearly' ? 1110 : 400)) : [it.date];
@@ -51,6 +52,7 @@ export function toEntries(it, set, today) {
 export async function pushAll(conn, items, trash, set, save) {
   const today = iso(new Date()), errors = [];
   for (const it of items) if (it.lunar && it.pushedTo && it.pushedTo < addDays(today, it.repeat === 'yearly' ? 740 : 200)) it.dirty = true;
+  for (const it of items) if (perDay(it) && it.endDate >= today && it.pushed?.length && it.pushed.length < toEntries(it, set, today).length) it.dirty = true; // đẩy từ bản cũ, chưa tách ngày
   const send = async (upserts, removes) => { const r = await call(conn, 'push', { upserts, removes }); for (const k in r) if (r[k] !== 'ok') errors.push(r[k]); return r; };
   while (trash.length) { const part = trash.slice(0, 40), r = await send([], part); const left = part.filter(id => r[id] !== 'ok'); trash.splice(0, part.length); save(); if (left.length) { trash.push(...left); break; } }
   let batch = [], n = 0;

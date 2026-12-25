@@ -49,6 +49,18 @@ test('mục trong app → sự kiện Google', () => {
   assert.ok(l.every(x => /^[a-v0-9]{5,}$/.test(x.id)) && new Set(l.map(x => x.id)).size === 3);
   assert.deepEqual(e({ kind: 'task', date: T, done: true }), []);
 });
+test('lịch nhiều ngày có giờ: tách từng ngày', async () => {
+  const it = { id: 'ab12', kind: 'event', title: 'Tập huấn', repeat: 'none', date: '2027-03-12', endDate: '2027-03-14', time: '09:00' }, e = o => toEntries({ ...it, ...o }, set, T);
+  const l = e({ endTime: '11:00' }); assert.deepEqual(l.map(v => [v.start.dateTime, v.end.dateTime]), ['12', '13', '14'].map(d => [`2027-03-${d}T09:00:00`, `2027-03-${d}T11:00:00`]));
+  assert.ok(l.every(v => /^[a-v0-9]{5,}$/.test(v.id) && v.reminders.overrides[0].minutes === 30) && new Set(l.map(v => v.id)).size === 3); assert.equal(l[0].id, 'duvab12');
+  assert.deepEqual(e({ time: '22:00', endTime: '05:00' }).map(v => v.end.dateTime), ['2027-03-14T05:00:00']); // qua đêm: một mạch
+  assert.equal(e({ time: null }).length, 1); assert.equal(e({ endDate: '2027-06-30' }).length, 1);
+  // mục đã đẩy bằng bản cũ được tách lại; rút ngắn thì ngày thừa bị xóa
+  const g = gas(); globalThis.fetch = async (u, o) => ({ json: async () => g.post(JSON.parse(o.body)) });
+  const x = { ...it, dirty: false, updatedAt: 1, pushed: ['duvab12'] }, go = () => pushAll({ url: 'x', token: 'T' }, [x], [], set, () => {});
+  await go(); assert.equal(g.store.size, 3); assert.equal(x.dirty, false);
+  Object.assign(x, { endDate: '2027-03-13', dirty: true }); await go(); assert.deepEqual([...g.store.keys()], ['duvab12', 'duvab12d1']); assert.deepEqual(x.pushed, ['duvab12', 'duvab12d1']);
+});
 test('đẩy, sửa, xóa, mục lỗi giữ lại', async () => {
   const g = gas(); globalThis.fetch = async (u, o) => ({ json: async () => g.post(JSON.parse(o.body)) });
   const conn = { url: 'x', token: 'T' }, items = [{ id: 'a1', kind: 'gio', title: 'Giỗ', date: '2027-04-16', repeat: 'yearly', lunar: { d: 10, m: 3 }, dirty: true, updatedAt: 1 }, { id: 'a2', kind: 'event', title: 'HỎNG', date: T, time: '09:00', repeat: 'none', dirty: true, updatedAt: 1 }], trash = [];
