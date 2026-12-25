@@ -75,3 +75,10 @@ export function photoRows(items, existing, today) {
     return { item, photo: true, dup, past: item.kind !== 'note' && item.repeat === 'none' && !!item.date && (item.endDate || item.date) < today };
   });
 }
+/** Đoạn chat gửi Gemini: lời người dùng, lời Gemini và lời xác nhận của app (ctx).
+ *  Câu trả lời đọc từ lịch, email thì không có ctx nên không gửi; tên mục trùng giờ cũng bị cắt. */
+export function history(chat) {
+  const l = chat.slice(-9).filter(m => m.me || m.ai || m.ctx).map(m => ({ role: m.me ? 'user' : 'model', parts: [{ text: m.ctx ? m.text.replace(/\n⚠️ Trùng giờ[^]*$/, '') : m.text }] }));
+  while (l[0]?.role === 'model') l.shift();
+  return l;
+}

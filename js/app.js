@@ -5,7 +5,7 @@ import { readFile, rowsToItems } from './excel.js';
 import { call, makeCode, readCode, checkUrl, pushAll, toEntries } from './sync.js';
 import { ask as gemini, transcribe, imagePart } from './ai.js';
 import { canRecord, wake, record, openMic, speak, speaking, hush, citVoices, checkCit, GEMINI_VOICES } from './voice.js';
-import { mask, timeClash, planSlots, toIcs, yesNo, pickNo, isEcho, photoRows } from './extra.js';
+import { mask, timeClash, planSlots, toIcs, yesNo, pickNo, isEcho, photoRows, history } from './extra.js';
 import { VERSION, CHANGES } from './version.js';
 import { sky, findPlace, forecast } from './weather.js';
 
@@ -263,37 +263,37 @@ export function fromAI(a) {
 async function say(text) {
   text = text.trim(); if (!text || busy) return ''; if (!talking) hush(); if (tab !== 'chat') go('chat');
   D.chat.push({ me: 1, text }); save(); busy = true; render();
-  const end = (s, x) => { busy = false; reply(s, x); return s; };
+  const end = (s, x) => { busy = false; reply(s, x); return s; }, own = s => end(s, { ctx: 1 }); // own: chỉ nhắc lại lời người dùng, được gửi kèm cho Gemini
   try {
     if (/^(gop y|bao loi)\b/.test(fold(text))) { const t = text.replace(/^\S+\s+\S+[\s:,-]*/, ''); if (t) { report('góp ý', t); sync(); return end('Đã ghi góp ý. Claude trên máy tính sẽ đọc trong lần kiểm tra tới.'); } busy = false; render(); feedback(); return ''; }
     if (/^(giao ban|tom tat (hom nay|ngay))\b/.test(fold(text))) return end(await briefing());
     if (/^(tong ket|bao cao) tuan\b/.test(fold(text))) { busy = false; render(); week(); return 'Đây là tổng kết tuần.'; }
     const yn = yesNo(text); // “ừ”, “có, lưu đi”, “không” đứng một mình thì không phải tên việc
-    if (yn === true) return end(pending ? (pending.need === 'time' ? 'Mấy giờ ạ? (hoặc nói “cả ngày”)' : 'Ngày nào ạ?') : 'Vâng. Bạn cần gì cứ nói nhé.');
-    if (yn === false) { const had = pending; pending = null; return end(had ? 'Đã bỏ qua.' : 'Vâng.'); }
+    if (yn === true) return own(pending ? (pending.need === 'time' ? 'Mấy giờ ạ? (hoặc nói “cả ngày”)' : 'Ngày nào ạ?') : 'Vâng. Bạn cần gì cứ nói nhé.');
+    if (yn === false) { const had = pending; pending = null; return own(had ? 'Đã bỏ qua.' : 'Vâng.'); }
     let r = parse(text);
     const about = pending?.item || D.items.find(x => x.id === lastId), fo = ['need', 'add', 'unknown'].includes(r.type) && !['birthday', 'gio', 'note'].includes(about?.kind) && follow(text, about);
     if (fo) { // nói tiếp về mục vừa nhắc: "sự kiện này 2 ngày"
-      if (!Object.keys(fo).length) return end(about ? `${about.title}: ngày nào ạ?` : 'Bạn đang nói mục nào ạ? Nhắc lại tên và ngày giúp tôi nhé.');
-      let s; if (!pending) { mutate(() => { touch(about, fo); s = `Đã sửa ${KIND[about.kind].toLowerCase()}: ${about.title}\n${describe(about)}${about.time ? '' : ', cả ngày'}`; }); return end(s); }
-      Object.assign(about, fo); if (!('time' in fo)) { pending.need = 'time'; return end(`${about.title}, ${nice(about.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)`); }
-      pending = null; mutate(() => { s = saveItem(about); }); return end(s);
+      if (!Object.keys(fo).length) return own(about ? `${about.title}: ngày nào ạ?` : 'Bạn đang nói mục nào ạ? Nhắc lại tên và ngày giúp tôi nhé.');
+      let s; if (!pending) { mutate(() => { touch(about, fo); s = `Đã sửa ${KIND[about.kind].toLowerCase()}: ${about.title}\n${describe(about)}${about.time ? '' : ', cả ngày'}`; }); return own(s); }
+      Object.assign(about, fo); if (!('time' in fo)) { pending.need = 'time'; return own(`${about.title}, ${nice(about.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)`); }
+      pending = null; mutate(() => { s = saveItem(about); }); return own(s);
     }
     if (pending) { // đang chờ người dùng bổ sung ngày hoặc giờ
       const p = pending; pending = null;
-      if (/^(thoi|bo|huy)( di| qua)?$/.test(fold(text))) return end('Đã bỏ qua.');
+      if (/^(thoi|bo|huy)( di| qua)?$/.test(fold(text))) return own('Đã bỏ qua.');
       const x = extract(text), got = p.need === 'time' ? x.time || (/ca ngay/.test(fold(text)) ? 'all' : null) || (/^\d{1,2}$/.test(text) && +text < 24 ? extract(`${text} giờ ${{ sang: 'sáng', chieu: 'chiều', toi: 'tối', trua: 'trưa' }[p.period] || ''}`).time : null) : x.date;
       if (got && cleanTitle(x.rest).split(' ').filter(Boolean).length <= 2) {
         if (p.need === 'time') { if (got !== 'all') p.item.time = p.period && /chieu|toi/.test(p.period) && got < '12:00' ? plus12(got) : got; if (x.endTime) p.item.endTime = x.endTime; }
         else { p.item.date = x.date; if (x.time && p.item.kind !== 'birthday' && p.item.kind !== 'gio') p.item.time = x.time; if (p.item.kind === 'gio' || x.lunar) { p.item.lunar = x.lunar || { d: +x.date.slice(8), m: +x.date.slice(5, 7) }; p.item.date = nextLunar(p.item.lunar, today()); } }
-        if (p.need === 'date' && p.item.kind === 'event' && !p.item.time && !x.allDay) { pending = { need: 'time', item: p.item, period: x.period }; return end('Mấy giờ ạ? (hoặc nói “cả ngày”)'); }
-        let s; mutate(() => { s = saveItem(p.item); }); return end(s);
+        if (p.need === 'date' && p.item.kind === 'event' && !p.item.time && !x.allDay) { pending = { need: 'time', item: p.item, period: x.period }; return own('Mấy giờ ạ? (hoặc nói “cả ngày”)'); }
+        let s; mutate(() => { s = saveItem(p.item); }); return own(s);
       }
     }
-    if (r.type === 'undo') return end(undo() ? 'Đã hoàn tác.' : 'Không có gì để hoàn tác.');
+    if (r.type === 'undo') return own(undo() ? 'Đã hoàn tác.' : 'Không có gì để hoàn tác.');
     if (r.type === 'ask') return end(await answer(r));
-    if (r.type === 'need') { pending = r; return end(r.need === 'time' ? `${r.item.title}, ${nice(r.item.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)` : `${r.item.title}: ngày nào ạ?`); }
-    if (r.type === 'add') { let s; mutate(() => { s = saveItem(r.item); }); return end(s); }
+    if (r.type === 'need') { pending = r; return own(r.need === 'time' ? `${r.item.title}, ${nice(r.item.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)` : `${r.item.title}: ngày nào ạ?`); }
+    if (r.type === 'add') { let s; mutate(() => { s = saveItem(r.item); }); return own(s); }
     if (['done', 'delete', 'move'].includes(r.type)) {
       let l = matches(r.q); if (r.type === 'done') l = l.filter(x => x.kind === 'task'); if (r.type === 'delete' && r.date) l = l.filter(x => occurrences(x, r.date, r.date).length);
       if (!l.length) return end(`Không thấy mục nào tên “${r.q}” trong Du Ying. Lịch từ các lịch Google khác thì sửa trong Google Calendar.`);
@@ -301,7 +301,7 @@ async function say(text) {
       return end(l.length === 1 ? `“${l[0].title}” lặp ${REP[l[0].repeat].toLowerCase()}. Xóa cả chuỗi?` : 'Mục nào ạ?', { op: r, picks: l.slice(0, 6).map(x => ({ id: x.id, label: l.length === 1 ? 'Xóa cả chuỗi' : `${x.title}${x.date ? ', ' + nice(nextDue(x, today()) || x.date) : ''}` })) });
     }
     if (!D.set.key) return end('Tôi chưa hiểu câu này. Thử nói rõ ngày, giờ và việc, ví dụ “thứ sáu 14h họp khách”. Câu tự do cần khóa Gemini, thêm trong Cài đặt.');
-    const hist = D.chat.slice(-9).filter(m => m.me || m.ai).map(m => ({ role: m.me ? 'user' : 'model', parts: [{ text: m.text }] })); while (hist[0]?.role === 'model') hist.shift();
+    const hist = history(D.chat);
     const a = await gemini(D.set.key, D.set.call, hist, !!talking), props = a.items.map(fromAI).filter(x => x.title);
     return end(a.reply || (props.length ? 'Xem lại rồi bấm Lưu nhé.' : '…'), { ai: 1, ...(props.length && { props }) });
   } catch (e) { console.error(e); bug(e, 'say'); return end(e.constructor === Error ? e.message : 'Có lỗi trong app, tôi đã ghi lại để sửa. Bạn thử nói cách khác nhé.'); }

@@ -56,6 +56,7 @@ Số chỉ cập nhật khi bạn dùng Claude Code trong terminal. Gỡ: thay `
 - Lịch, việc, ghi chú nằm trên máy bạn; mục có ngày được chép sang lịch "Du Ying" trong Google của bạn. Repo này không chứa dữ liệu hay khóa nào.
 - Mỗi máy giữ dữ liệu riêng. Máy khác thấy các mục có ngày qua Google; ghi chú và việc không có hạn thì không. Hãy **Sao lưu** thường xuyên.
 - Email: chỉ quyền đọc. Nội dung thư chỉ gửi cho Gemini khi bạn bấm nút ở thư đó.
+- Câu cần Gemini: gửi kèm vài tin nhắn gần nhất của bạn, của Gemini và lời xác nhận của app (ví dụ "Đã lưu…"). Câu trả lời đọc từ email hay lịch không gửi.
 - Mã kết nối mở được lịch và email của bạn. Lỡ lộ thì chạy hàm `doiMa` trong script.google.com rồi kết nối lại.
 
 ## Dành cho người sửa mã
