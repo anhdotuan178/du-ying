@@ -114,6 +114,19 @@ export function extract(text, now = new Date()) {
   };
   const setLunar = (d, mo) => { if (d < 1 || d > 30 || (mo && mo > 12)) return; r.lunar = { d, m: mo || null }; r.date = nextLunar(r.lunar, today); };
   const put = (d, mo, y) => { if (lunarFlag) setLunar(d, mo); else r.date = solar(d, mo, y); if (y) r.year = y < 100 ? y + 2000 : y; };
+  // Nhiều ngày có tháng: "12+13/3", "12 và 13/3", "12-13/3", "12/3 đến 13/3/2027"
+  const span = m => {
+    const mo2 = mon(m[7]), mo1 = m[3] ? +m[3] : mo2, y2 = +m[8] || null;
+    if (lunarFlag) { if (mo1 > 12 || mo2 > 12) return null; const a = nextLunar({ d: +m[2], m: mo1 }, today), b = a && nextLunar({ d: +m[6], m: mo2 }, a); return b > a && [a, b]; }
+    const a = solar(+m[2], mo1, +m[4] || y2), y = a && +a.slice(0, 4); if (!a) return null;
+    let b = solar(+m[6], mo2, y2 || y); if (!y2 && b && b < a) b = solar(+m[6], mo2, y + 1);
+    return b > a && [a, b];
+  };
+  if (!r.date && (m = s.take(/(\btu\s*)?(?<![\d\/.:-])(?:\b(?:ngay|mung|mong)\s*)?(\d{1,2})(?:\s*\/\s*(\d{1,2})(?:\s*\/\s*(\d{4}))?)?\s*(\+|&|,|-|–|va\b|den\b|toi\b)\s*(?:het\s*)?(?:(?:ngay|mung|mong)\s*)?(\d{1,2})\s*(?:\/|thang)\s*(\d{1,2}|gieng|chap)\b(?:\s*(?:\/|nam)\s*(\d{4}))?(?!\s*[\/\d])/, (raw, m) => {
+    const x = span(m); if (!x) return false;
+    if (/[+&,]|va/.test(m[5]) && addDays(x[0], 1) !== x[1]) return false; // "12 và 15/3" không liền nhau
+    return !/,|den|toi/.test(m[5]) || m[1] || m[3] || /^\D/.test(m[0]) || !s.f.slice(0, m.index).trim(); // "tổ 3, 4/1" không phải hai ngày
+  }))) { [r.date, r.endDate] = span(m); if (!r.time) r.allDay = true; }
   if (!r.date) {
     if ((m = s.take(/\bmung\s*(\d{1,2})\s*tet\b/))) setLunar(+m[1], 1);
     else if ((m = s.take(/\bram(?:\s*thang\s*(\d{1,2}|gieng|chap))?\b/, raw => s.plain || /^rằm/.test(raw)))) setLunar(15, m[1] ? mon(m[1]) : null);
@@ -159,11 +172,12 @@ export function cleanTitle(o) {
   while ((m = re.exec(f))) cut.push([m.index, m.index + m[0].length]);
   for (const [a, b] of cut.reverse()) t = t.slice(0, a) + ' ' + t.slice(b);
   t = t.replace(/\s+/g, ' ').replace(/^[\s,.;:–-]+|[\s,.;:–-]+$/g, '');
+  t = t.replace(/^là\s+/i, '');
   for (let again = true; again;) {
     again = false; f = fold(t);
     for (const re of LEAD) if ((m = re.exec(f)) && !/^nhờ/i.test(t)) { t = t.slice(m[0].length).replace(/^[\s,:.-]+/, ''); again = true; break; }
   }
-  t = t.replace(/\s+(nhé|nha|ạ|giúp tôi|giùm tôi|nhe)$/i, '').replace(/\s+(lúc|vào|từ|đến)$/i, '').trim();
+  t = t.replace(/\s+(nhé|nha|ạ|giúp tôi|giùm tôi|nhe)$/i, '').replace(/\s+(lúc|vào|từ|đến|là)$/i, '').trim();
   return t ? t[0].toUpperCase() + t.slice(1) : '';
 }
 
@@ -234,7 +248,7 @@ export function parse(input, now = new Date()) {
   const it = { kind, title: cleanTitle(x.rest), date: x.date, time: x.time, repeat: x.repeat };
   for (const k of ['endDate', 'endTime', 'remind', 'lunar']) if (x[k]) it[k] = x[k];
   if (kind === 'birthday' || kind === 'gio') {
-    it.repeat = 'yearly'; it.time = null; delete it.endTime;
+    it.repeat = 'yearly'; it.time = null; delete it.endTime; delete it.endDate;
     if (x.year) it.year = x.year;
     if (x.year && x.date && x.date < iso(now)) it.date = extract(`${+x.date.slice(8)}/${+x.date.slice(5, 7)}`, now).date;
     if (kind === 'gio' && !it.lunar && it.date) { const [, mo, d] = it.date.split('-').map(Number); it.lunar = { d, m: mo }; it.date = nextLunar(it.lunar, iso(now)); }
@@ -249,5 +263,20 @@ export function parse(input, now = new Date()) {
   }
   if (kind === 'task' && !it.time && x.period) it.time = x.periodTime;
   return { type: 'add', item: it };
+}
+
+/** Câu nói tiếp về mục vừa nhắc: "sự kiện này 2 ngày", "lịch đó lúc 9h".
+ *  Trả về phần cần sửa; {} nếu chưa biết sửa mục nào hoặc mục chưa có ngày; null nếu không phải câu nói tiếp. */
+export function follow(text, it, now = new Date()) {
+  const x = extract(text, now), REF = /\b(?:su kien|lich|viec|cuoc hen|cuoc hop|muc)\s+(?:nay|do|ay|vua roi)\b/g;
+  const m = /(?<!\p{L})(\d{1,2}|hai|ba|bốn|năm|sáu|bảy)\s+ngày(?!\p{L})/iu.exec(x.rest), n = m ? NUM[m[1].toLowerCase()] || +m[1] : 0, f = fold(x.rest), ref = f.search(REF) >= 0;
+  const left = f.replace(REF, ' ').replace(/\b(?:\d{1,2}|hai|ba|bon|nam|sau|bay)\s+ngay\b/g, ' ').replace(/\b(?:luu|sua|dat|ca|vao|luc|ngay|la|keo dai|dien ra|trong|lien|lai|thanh|cho|giup|toi|minh|em|nhe|nha|a)\b/g, ' ').replace(/[\x01\s.,;:!-]/g, '');
+  if (left || !(n > 1 || ref && (x.date || x.time || x.allDay))) return null;
+  if (!it || !it.date && !x.date) return {};
+  const o = {}, date = x.date && !(x.time && !/\d\s*\/\s*\d|\b(?:ngay|mai|thu|chu nhat|hom nay|tuan|thang)\b/.test(fold(text))) ? x.date : null;
+  if (date) { o.date = date; o.endDate = x.endDate || null; }
+  if (n > 1) o.endDate = addDays(date || it.date, n - 1);
+  if (x.time) { o.time = x.time; o.endTime = x.endTime || null; } else if (n > 1 || x.allDay) { o.time = null; o.endTime = null; }
+  return o;
 }
 export { lunarOf };

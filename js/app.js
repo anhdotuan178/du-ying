@@ -1,4 +1,4 @@
-import { parse, fold, extract, cleanTitle } from './parse.js';
+import { parse, fold, extract, cleanTitle, follow } from './parse.js';
 import { iso, hm, pad, addDays, diffDays, parseISO, lunarOf, dowName, dmy, nice, nextLunar, occurrences, nextDue, valid } from './dates.js';
 import { yearName, dayName, lunarMonthName } from './lunar.js';
 import { readFile, rowsToItems } from './excel.js';
@@ -20,7 +20,7 @@ const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return
 const save = () => { if (!put('dy', D)) toast('Bộ nhớ máy đã đầy, chưa lưu được. Hãy sao lưu và xóa bớt mục cũ.'); };
 const saveC = () => put('dy.cache', C);
 const uid = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('');
-let tab = 'today', sel = today(), mon = sel.slice(0, 7), showDone = false, noteQ = '', pending = null, busy = false, syncState = '', snap = null, calList = false, talking = null;
+let tab = 'today', sel = today(), mon = sel.slice(0, 7), showDone = false, noteQ = '', pending = null, busy = false, syncState = '', snap = null, calList = false, talking = null, lastId = null;
 
 // ---------- Biểu tượng ----------
 const I = { today: '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M4 10h16M9 3v4M15 3v4M9 15h2"/>', chat: '<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/>', cal: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 10h18M8 2v4M16 2v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/>', task: '<path d="M4 6l2 2 3-3M4 14l2 2 3-3M13 7h7M13 15h7"/>', note: '<path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/>',
@@ -210,7 +210,7 @@ const aloud = t => speak(t, voiceOpt()).catch(e => bug(e, 'speak'));
 const lines = (list, multi) => { let d = ''; return list.map(a => { const hd = multi && a.date !== d ? `\n${nice(a.date)} (âm ${lunarTxt(a.date)})\n` : ''; d = a.date; return `${hd}• ${a.time ? a.time + (a.endTime ? '–' + a.endTime : '') + ' ' : ''}${a.title}${a.place ? ', ' + a.place : ''}`; }).join('\n').trim(); };
 const matches = q => { const w = fold(q).split(/\s+/).filter(Boolean); return D.items.filter(x => !x.done && w.every(t => fold(x.title).includes(t))); };
 function saveItem(x) {
-  const c = clash(x), it = add(x); return `Đã lưu ${KIND[it.kind].toLowerCase()}: ${it.title}${describe(it) ? '\n' + describe(it) : ''}${c.length ? `\n⚠️ Trùng giờ với: ${c.map(a => `${a.title} (${a.time})`).join(', ')}` : ''}`;
+  const c = clash(x), it = add(x); lastId = it.id; return `Đã lưu ${KIND[it.kind].toLowerCase()}: ${it.title}${describe(it) ? '\n' + describe(it) : ''}${c.length ? `\n⚠️ Trùng giờ với: ${c.map(a => `${a.title} (${a.time})`).join(', ')}` : ''}`;
 }
 function applyOp(r, it) {
   if (r.type === 'done') { if (it.kind === 'task') { finish(it); return `Đã đánh dấu xong: ${it.title}`; } return `“${it.title}” là ${KIND[it.kind].toLowerCase()}, không cần đánh dấu xong.`; }
@@ -272,6 +272,13 @@ async function say(text) {
     if (yn === true) return end(pending ? (pending.need === 'time' ? 'Mấy giờ ạ? (hoặc nói “cả ngày”)' : 'Ngày nào ạ?') : 'Vâng. Bạn cần gì cứ nói nhé.');
     if (yn === false) { const had = pending; pending = null; return end(had ? 'Đã bỏ qua.' : 'Vâng.'); }
     let r = parse(text);
+    const about = pending?.item || D.items.find(x => x.id === lastId), fo = ['need', 'add', 'unknown'].includes(r.type) && !['birthday', 'gio', 'note'].includes(about?.kind) && follow(text, about);
+    if (fo) { // nói tiếp về mục vừa nhắc: "sự kiện này 2 ngày"
+      if (!Object.keys(fo).length) return end(about ? `${about.title}: ngày nào ạ?` : 'Bạn đang nói mục nào ạ? Nhắc lại tên và ngày giúp tôi nhé.');
+      let s; if (!pending) { mutate(() => { touch(about, fo); s = `Đã sửa ${KIND[about.kind].toLowerCase()}: ${about.title}\n${describe(about)}${about.time ? '' : ', cả ngày'}`; }); return end(s); }
+      Object.assign(about, fo); if (!('time' in fo)) { pending.need = 'time'; return end(`${about.title}, ${nice(about.date).toLowerCase()}. Mấy giờ ạ? (hoặc nói “cả ngày”)`); }
+      pending = null; mutate(() => { s = saveItem(about); }); return end(s);
+    }
     if (pending) { // đang chờ người dùng bổ sung ngày hoặc giờ
       const p = pending; pending = null;
       if (/^(thoi|bo|huy)( di| qua)?$/.test(fold(text))) return end('Đã bỏ qua.');

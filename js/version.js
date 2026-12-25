@@ -1,6 +1,7 @@
-export const VERSION = '1.4.0';
+export const VERSION = '1.4.1';
 // Mới nhất ở trên. Mỗi bản vài dòng, viết cho người dùng.
 export const CHANGES = [
+  ['1.4.1', ['Hiểu lịch nhiều ngày: “12+13/3”, “12 và 13/3”, “12/3 đến 13/3/2027”', 'Nói tiếp về mục vừa nhắc: “sự kiện này 2 ngày”, “lịch này lúc 9 giờ”']],
   ['1.4.0', ['Nhập lịch từ ảnh: chụp tờ lịch tháng, thời khóa biểu, giấy mời; xem lại, sửa tên rồi lưu cả loạt']],
   ['1.3.0', ['Nút Mở Outlook ở tab Hôm nay. Du Ying không đọc thư Outlook']],
   ['1.2.1', ['Nghe đúng hơn các từ về giỗ, ngày âm, lịch; tự thử lại khi Gemini bận']],

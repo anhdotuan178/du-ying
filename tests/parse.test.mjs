@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { parse } from '../js/parse.js';
+import { parse, follow } from '../js/parse.js';
 const now = new Date(2026, 11, 24, 10, 0); // thứ năm 24/12/2026, 16/11 âm
 const add = (s, exp) => test(s, () => {
   const r = parse(s, now), want = { type: 'add', ...exp }, it = r.item || {};
@@ -55,3 +55,23 @@ ask('Viết giúp tôi một bài thơ', { type: 'unknown' });
 ask('Tư vấn giúp tôi chuẩn bị chuyến công tác', { type: 'unknown' });
 ask('Gợi ý cách sắp xếp họp ngày mai', { type: 'unknown' });
 ask('Giá vàng hôm nay?', { type: 'unknown' });
+
+// Nhiều ngày liền nhau, không cần nói "từ ... đến ..."
+const two = { type: 'add', kind: 'event', title: 'Tiệc tân gia chị Hoa', date: '2027-03-12', endDate: '2027-03-13', time: null };
+for (const s of ['Ngày 12+13/3/2027 là tiệc tân gia chị Hoa', 'Ngày 12 và 13/3 tiệc tân gia chị Hoa', '12-13/3 tiệc tân gia chị Hoa', 'ngày 12, 13/3/2027 tiệc tân gia chị Hoa', '12 đến 13/3/2027 tiệc tân gia chị Hoa', '12/3 và 13/3 tiệc tân gia chị Hoa', 'Tiệc tân gia chị Hoa là ngày 12 và 13 tháng 3', 'từ 12/3/2027 đến 13/3/2027 tiệc tân gia chị Hoa', 'từ 12 đến 13/3/2027 tiệc tân gia chị Hoa']) add(s, two);
+add('Đi Huế 30/12 đến 2/1', { title: 'Đi Huế', date: '2026-12-30', endDate: '2027-01-02' });
+add('Tiệc tân gia chị Hoa 20 và 21/12 âm lịch', { title: 'Tiệc tân gia chị Hoa', date: '2027-01-27', endDate: '2027-01-28' });
+add('Họp tổ 3, 4/1 lúc 9h', { title: 'Họp tổ 3', date: '2027-01-04', endDate: undefined, time: '09:00' });
+add('Họp 9h ngày 12-3-2027', { title: 'Họp', date: '2027-03-12', endDate: undefined });
+add('Họp 9h ngày 12-3', { title: 'Họp', date: '2027-03-12', endDate: undefined });
+
+// Câu nói tiếp về mục vừa nhắc
+const hoa = { kind: 'event', title: 'Tiệc tân gia chị Hoa', date: '2027-03-12', time: null };
+const fol = (s, want, it = hoa) => test('nói tiếp: ' + s, () => assert.deepEqual(follow(s, it, now), want));
+const days2 = { endDate: '2027-03-13', time: null, endTime: null };
+for (const s of ['Lịch này 2 ngày. Đặt cả 2 ngày nhé', 'sự kiện này kéo dài hai ngày nhé', 'Lưu cả 2 ngày', '2 ngày']) fol(s, days2);
+fol('Lịch này lúc 9 giờ sáng', { time: '09:00', endTime: null });
+fol('sự kiện đó ngày 15/3', { date: '2027-03-15', endDate: null });
+fol('Sự kiện này 2 ngày', {}, null);
+fol('Sự kiện này 2 ngày', {}, { kind: 'event', title: 'Đi Huế', date: null });
+for (const s of ['Đi Huế 2 ngày', 'Mai 9h họp với Lan', 'Họp về sự kiện này 9h mai', 'việc này 2 ngày nữa nhắc tôi gọi Lan', 'Sự kiện này là gì', '9 giờ', 'hoàn tác']) fol(s, null);
